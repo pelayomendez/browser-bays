@@ -233,3 +233,75 @@ test('/bays, /bay <name>, /bay allow and bay_info answer while settings files ar
   const info = await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never)
   expect(JSON.stringify(info)).toContain('green: another session')
 })
+
+test('/bay free shows who holds a bay and frees it only on --yes', async ($, on) => {
+  const { files, signals, run } = world(on)
+  const ask = (await slash($, 'bay', 'free green')).text ?? ''
+  expect(ask).toContain('held by pid 300')
+  expect(ask).toContain('app: Scene Builder')
+  expect(ask).toContain('/bay free green --yes')
+  expect(signals).toEqual([])
+
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain('Bay green freed')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+  expect(files.has(`${run}/bay-3.pid`)).toBe(false)
+  expect(files.get(`${run}/bay-3.brief.json`)).toBe('{}')
+})
+
+test('/bay free never signals a PID that is no longer the bay server', async ($, on) => {
+  const { files, signals, run } = world(on, { command: 'node /somewhere/else.js --userDataDir /home/t/.browser-bays/profiles/bay-30' })
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain("no longer this bay's server")
+  expect(signals).toEqual([])
+  expect(files.has(`${run}/bay-3.pid`)).toBe(false)
+})
+
+test('/bay free clears a bay whose server already exited', async ($, on) => {
+  const { files, signals, run } = world(on, { isAlive: false })
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain('had already exited')
+  expect(signals).toEqual([])
+  expect(files.get(`${run}/bay-3.brief.json`)).toBe('{}')
+})
+
+test("/bay free refuses this session's own bay unless --own", async ($, on) => {
+  const { signals } = world(on)
+  // Green is this session's until the plugin writes `assigned`.
+  let isMine = true
+  on('state.set', (_, e, next) => {
+    if (e.key === 'assigned') isMine = false
+    return next(e)
+  })
+  on('state.get', (_, e, next) =>
+    isMine && e.key === 'assigned'
+      ? ({
+          value: {
+            value: { shape: 'assigned-1', value: { id: 'bay-3', name: 'green', color: '#30A46C', emoji: '🟢', headless: false, server: 'plugin:browser-bays:bay-3' } },
+            version: 1,
+          },
+        } as never)
+      : next(e),
+  )
+  const text = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(text).toContain("this session's own bay")
+  expect(signals).toEqual([])
+  const own = (await slash($, 'bay', 'free green --own --yes')).text ?? ''
+  expect(own).toContain('Bay green freed')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+})
+
+test('the bays pane frees a held bay after showing who holds it', async ($, on) => {
+  const { signals } = world(on)
+  await slash($, 'bays')
+  const ui = await $.ui.mount({ plugin: 'browser-bays', component: 'Pane', requestId: 'browser-bays', surface: 'terminal', props: { bodyColumns: 160, view: {} } } as never)
+  const press = (key: string) => (ui as unknown as { press: (q: unknown) => Promise<void> }).press({ type: 'Button', key })
+  expect(await ui.find({ type: 'Button', key: 'free-bay-1' })).toBeUndefined()
+  await press('free-bay-3')
+  expect((await ui.find({ type: 'Text', text: /Free bay green\?/ }))?.text).toContain('Scene Builder')
+  expect(signals).toEqual([])
+  await press('free-confirm-bay-3')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+  expect(await ui.find({ type: 'Button', key: 'free-bay-3' })).toBeUndefined()
+  await ui.unmount()
+})

@@ -27,7 +27,7 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 ```
 ● red    this session · chrome-devtools · visible · browser open
          app: Projects · url: http://localhost:3001 · port 3001
-● blue   held (pid 87142) · chrome-devtools · visible
+● blue   held (pid 87142) · chrome-devtools · visible              [Free]
          app: Scene Builder · url: http://localhost:3002 · port 3002
 ● green  free · chrome-devtools · visible                          [Take]
 ```
@@ -58,11 +58,21 @@ To keep your own browser MCP servers out of sessions, so agents only use their b
 | `/bay <name>` | Take that bay (moving from the current one) |
 | `/bay focus` | Bring the bay's window to the front |
 | `/bay allow` | Which bays auto mode lets agents drive, and the rule for each |
+| `/bay free <name> [--yes]` | Show who holds a bay and what for; with `--yes`, free it (below) |
 | `/bay app\|url\|port\|notes <text>` | Describe what this session uses the bay for |
 | `/bay save` | Keep that description as the bay's default |
 | `/bay headless on\|off` | Run the bay without a window (from its next start) |
 | `/bay driver [name]` | Show or change the bay's driver (from its next start) |
 | `/bays` | All bays, who holds each, what for |
+
+## Freeing a bay
+
+A bay frees itself when its session ends. A session that hangs, or sits idle on a bay you need, keeps it held. **Free** on a held bay in `/bays` (or `/bay free <name>`) first shows who holds it: the PID of its browser server and the app and notes its session recorded. Confirm (**Free it**, or `/bay free <name> --yes`) and the plugin:
+
+- stops the bay's browser server with SIGTERM, by the PID in `~/.browser-bays/run/<bay>.pid`, and only when that PID's command line still names the bay's profile; a PID that now belongs to something else is left alone;
+- removes `run/<bay>.pid` and resets `run/<bay>.brief.json` to `{}`.
+
+Any session can then take the bay. The session that held it loses its browser tools until it takes a bay again. Freeing this session's own bay needs `--own` as well: `/bay free <name> --own --yes`.
 
 ## Permissions under auto mode
 

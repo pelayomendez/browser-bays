@@ -50,6 +50,8 @@ declare module 'claude-code' {
       retired: string[]
       rows: BayRow[]
       note: string | null
+      /** The bay whose Free the pane is asking to confirm. */
+      freeing: string | null
     }
   }
 }
