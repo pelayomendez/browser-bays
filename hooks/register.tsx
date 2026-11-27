@@ -121,7 +121,7 @@ async function chromePid($: Dollar, bay: Bay): Promise<string | undefined> {
 async function refreshRows($: Dollar) {
   const { bays } = await config($)
   const mine = await read($, assigned)
-  const settings = await loadSettings($, await settingsPath($))
+  const settings = await userSettings($)
   const list: BayRow[] = []
   for (const bay of bays) {
     const pid = await holderPid($, bay)
@@ -257,16 +257,28 @@ async function settingsPath($: Dollar): Promise<string> {
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-// The user's settings as an object, {} when the file does not exist, or null
+// The user's settings for showing rule states, read through $.settings so no
+// process or file call names a settings file: the organization's sec-default
+// plugin refuses a $.process.run that does, and the refusal threw out of every
+// hook that listed the bays (/bay, /bays, bay_info). null when the read fails
+// or the answer is not a settings object.
+async function userSettings($: Dollar): Promise<Json | null> {
+  try {
+    const s: unknown = await $.settings.read({ source: 'user' })
+    if (!isObject(s)) return null
+    if (s.permissions !== undefined && !isObject(s.permissions)) return null
+    return s
+  } catch {
+    return null
+  }
+}
+
+// The user's settings file as an object, {} when it does not exist, or null
 // when it exists but cannot be read or is not a settings object. Writers must
 // stop on null: writing then would replace the user's file.
 async function loadSettings($: Dollar, path: string): Promise<Json | null> {
-  // Only a clear "no" means missing; an empty or odd answer means unknown.
-  const probe = await $.process.run(['sh', '-c', 'if test -e "$1"; then echo yes; elif test -d "$(dirname "$1")"; then echo no; fi', 'sh', path])
-  const seen = probe.stdout.trim()
-  if (seen === 'no') return {}
-  if (seen !== 'yes') return null
   try {
+    if (!(await $.fs.exists(path))) return {}
     const raw = await $.fs.read(path)
     if (typeof raw !== 'string') return null
     const parsed: unknown = JSON.parse(raw)
@@ -308,7 +320,8 @@ async function allowBay($: Dollar, bay: Bay): Promise<string> {
   try {
     await $.fs.write(path, JSON.stringify(next, null, 2) + '\n')
   } catch {
-    return `Could not write ${path}. Add "${rule}" to permissions.allow yourself (/permissions).`
+    // Expected where the organization's policy keeps plugins out of settings files.
+    return `Could not write ${path} (your organization may keep plugins out of settings files). Add "${rule}" to permissions.allow yourself (/permissions).`
   }
   return `Added "${rule}" to ${path}. Sessions and their subagents now drive bay ${bay.name} without auto-mode review.`
 }
@@ -323,7 +336,7 @@ const RULE_WORDS: Record<RuleState, string> = {
 async function allowText($: Dollar): Promise<string> {
   const { bays } = await config($)
   const path = await settingsPath($)
-  const settings = await loadSettings($, path)
+  const settings = await userSettings($)
   const out = [`Under auto mode, clicks and key presses in a bay need an allow rule. Your user settings (${path}):`]
   for (const bay of bays) out.push(`  ${bay.emoji} ${bay.name.padEnd(6)} ${RULE_WORDS[bayRuleState(settings, bay)].padEnd(13)} ${allowRule(bay)}`)
   out.push('Press Allow on a bay in /bays to add its rule, or add it with /permissions. Bays are shared: a rule covers every session that takes that bay. Rules in project or managed settings are not shown here.')

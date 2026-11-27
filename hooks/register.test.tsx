@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 const BAND = {
   plugin: 'browser-bays',
@@ -98,7 +99,7 @@ test('a pane row whose bay a deny or ask rule covers says so and offers no Allow
   await ui.unmount()
 })
 
-for (const [label, body, probe] of [['invalid JSON', '{ "hooks": ', 'yes'], ['null', 'null', 'yes'], ['an array', '[]', 'yes'], ['string permissions', '{"permissions":"x"}', 'yes'], ['an existence check that answered nothing', '{}', '']] as const) {
+for (const [label, body, exists] of [['invalid JSON', '{ "hooks": ', true], ['null', 'null', true], ['an array', '[]', true], ['string permissions', '{"permissions":"x"}', true], ['an existence check that failed', '{}', 'throws']] as const) {
   test(`Allow leaves a settings file holding ${label} untouched`, async ($, on) => {
     const writes: string[] = []
     let stub = true
@@ -111,10 +112,13 @@ for (const [label, body, probe] of [['invalid JSON', '{ "hooks": ', 'yes'], ['nu
       ) as never
     })
     on('ui.toast', () => ({ value: undefined }) as never)
-        on('process.run', (_, e) => {
-      const argv = (e as { argv?: string[]; command?: string[] }).argv ?? (e as { command?: string[] }).command ?? []
-      const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : argv[0] === 'sh' ? `${probe}\n` : ''
-      return { value: { stdout: out, stderr: '', code: 0 } } as never
+    on('process.run', (_, e) => {
+      const out = e.argv[0] === 'printenv' && e.argv[1] === 'HOME' ? '/home/t\n' : ''
+      return { value: { stdout: out, stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('fs.exists', () => {
+      if (exists === 'throws') throw new Error('refused')
+      return { value: exists }
     })
     on('fs.read', () => ({ value: body }) as never)
     on('fs.write', (_, e) => {
@@ -143,10 +147,10 @@ test('Allow adds the bay rule and keeps the rest of the settings file', async ($
     ) as never
   })
   on('process.run', (_, e) => {
-    const argv = (e as { argv?: string[]; command?: string[] }).argv ?? (e as { command?: string[] }).command ?? []
-    const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : argv[0] === 'sh' ? 'yes\n' : ''
-    return { value: { stdout: out, stderr: '', code: 0 } } as never
+    const out = e.argv[0] === 'printenv' && e.argv[1] === 'HOME' ? '/home/t\n' : ''
+    return { value: { stdout: out, stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  on('fs.exists', () => ({ value: true }))
   on('fs.read', () => ({ value: '{"env":{"A":"1"},"permissions":{"allow":["Bash(ls)"]}}' }) as never)
   on('fs.write', (_, e) => {
     const w = e as { path?: string; content?: string; data?: string; text?: string }
@@ -163,4 +167,69 @@ test('Allow adds the bay rule and keeps the rest of the settings file', async ($
     permissions: { allow: ['Bash(ls)', 'mcp__plugin_browser-bays_bay-2__*'] },
   })
   await ui.unmount()
+})
+
+type On = Parameters<TestBody>[1]
+type Engine = Parameters<TestBody>[0]
+
+// A slash command as the person types it at the prompt.
+const slash = ($: Engine, command: string, args = '') =>
+  $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+
+// A machine with green (bay-3) held by another session's live server, and the
+// organization's sec-default guard: any process call naming a settings file is
+// refused, as it is in a session (that refusal broke /bay, /bays and bay_info).
+function world(on: On, opts: { command?: string; isAlive?: boolean } = {}) {
+  const run = '/home/t/.browser-bays/run'
+  const files = new Map<string, string>([
+    [`${run}/bay-3.pid`, '300'],
+    [`${run}/bay-3.brief.json`, JSON.stringify({ app: 'Scene Builder', notes: 'night run' })],
+  ])
+  const signals: string[][] = []
+  const command = opts.command ?? 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-3 --chromeArg=--window-name=green'
+  const isAlive = opts.isAlive ?? true
+  const ok = (stdout = '', exitCode = 0) => ({ value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    const argv = e.argv
+    if (argv.some(a => a.includes('settings.json'))) throw new Error('a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read')
+    if (argv[0] === 'printenv') return ok(argv[1] === 'HOME' ? '/home/t\n' : '')
+    if (argv[0] === 'kill' && argv[1] === '-0') return ok('', isAlive && argv[2] === '300' ? 0 : 1)
+    if (argv[0] === 'kill') {
+      signals.push([...argv])
+      return ok()
+    }
+    if (argv[0] === 'ps' && argv.includes('-p')) return isAlive && argv.at(-1) === '300' ? ok(`${command}\n`) : ok('', 1)
+    if (argv[0] === 'rm') {
+      files.delete(argv.at(-1) ?? '')
+      return ok()
+    }
+    return ok()
+  })
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('settings.read', () => ({ value: { permissions: { allow: ['mcp__plugin_browser-bays_bay-1__*'] } } }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.invalidate', () => ({ value: undefined }) as never)
+  return { files, signals, run }
+}
+
+test('/bays, /bay <name>, /bay allow and bay_info answer while settings files are closed to plugins', async ($, on) => {
+  world(on)
+  expect((await slash($, 'bays')).text).toBe('Browser bays pane opened.')
+  expect((await slash($, 'bay', 'green')).text).toContain('held by another session')
+  const allow = (await slash($, 'bay', 'allow')).text ?? ''
+  expect(allow).toContain('red    allowed')
+  expect(allow).toContain('blue   no rule')
+  const info = await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('green: another session')
 })
