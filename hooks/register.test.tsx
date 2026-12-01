@@ -312,3 +312,43 @@ test('the bays pane frees a held bay after showing who holds it', async ($, on) 
   expect(await ui.find({ type: 'Button', key: 'free-bay-3' })).toBeUndefined()
   await ui.unmount()
 })
+
+// A policy plugin refuses any process that names a settings file; the refusal
+// rejects the call, as a test hook that throws does.
+const POLICY = 'a Claude Code settings file is not for plugins outside policy to write'
+
+function host(on: On, refuse: (argv: string[]) => string | null) {
+  on('process.run', (_, e) => {
+    const argv = (e as { argv?: string[] }).argv ?? []
+    const why = refuse(argv)
+    if (why) throw new Error(why)
+    const out = argv[0] === 'printenv' && argv[1] === 'HOME' ? '/home/t\n' : ''
+    return { value: { stdout: out, stderr: '', exitCode: 1 } } as never
+  })
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', () => ({ value: false }) as never)
+  on('settings.read', () => ({ value: { permissions: { allow: [] } } }) as never)
+  on('ui.open', () => ({ value: { isDrawn: true } }) as never)
+}
+
+test('under a policy that refuses processes naming a settings file, /bay allow, /bays and bay_info still answer', async ($, on) => {
+  host(on, argv => (argv.some(a => a.includes('settings.json')) ? POLICY : null))
+  const allow = await $.command.run({ command: 'bay', args: 'allow' } as never)
+  expect(allow.text).toContain('mcp__plugin_browser-bays_bay-1__*')
+  expect(allow.text).toContain('no rule')
+  expect((await $.command.run({ command: 'bays', args: '' } as never)).text).toContain('All bays:')
+  const info = await $.tool.call({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('All bays:')
+})
+
+test('a helper that throws gets an answer naming what failed, not silence', async ($, on) => {
+  host(on, () => 'ps: cannot start')
+  const bays = await $.command.run({ command: 'bays', args: '' } as never)
+  expect(bays.text).toContain('browser-bays: /bays failed')
+  expect(bays.text).toContain('process.run')
+  expect((await $.command.run({ command: 'bay', args: 'allow' } as never)).text).toContain('browser-bays: /bay allow failed')
+  const info = await $.tool.call({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('browser-bays: bay_info failed')
+})

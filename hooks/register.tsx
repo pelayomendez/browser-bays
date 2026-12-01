@@ -500,24 +500,27 @@ async function infoText($: Dollar): Promise<string> {
   return out.join('\n')
 }
 
+// A hook that throws is skipped and the person sees "no hook answered"; each
+// entry point answers with what failed instead.
+function failed(what: string, err: unknown): string {
+  const why = typeof err === 'object' && err !== null && 'message' in err ? String((err as { message?: unknown }).message ?? '') : String(err ?? '')
+  return `browser-bays: ${what} failed${why ? `: ${why}` : ''}`
+}
+
+// A button press that throws would do nothing visible; say what failed.
+function safely($: Dollar, what: string, run: () => Promise<unknown>) {
+  return async () => {
+    try {
+      await run()
+    } catch (err) {
+      $.ui.toast(failed(what, err))
+    }
+  }
+}
+
 async function openPane($: Dollar) {
   await refreshRows($)
   await $.ui.open({ id: PANE, title: 'Browser bays' })
-}
-
-function failText(err: unknown): string {
-  return `browser-bays could not answer: ${err instanceof Error ? err.message : String(err)}`
-}
-
-// A command.run or tool.run hook that throws or overruns is skipped and leaves
-// the command or tool unanswered; these .catch handlers answer with the error.
-function toolFailed($: Dollar, _e: unknown, next: { error: unknown }) {
-  const text = failText(next.error)
-  return { result: text, text }
-}
-
-function commandFailed($: Dollar, _e: unknown, next: { error: unknown }) {
-  return { text: failText(next.error) }
 }
 
 async function bayCommand($: Dollar, args: string): Promise<{ text: string }> {
@@ -659,7 +662,13 @@ export const register: Register = on => {
     if (!(await read($, assigned))) {
       const { autoAssign } = await config($)
       if (autoAssign && e.isInteractive) {
-        const why = await assignFirstFree($)
+        let why: string | null
+        try {
+          why = await assignFirstFree($)
+        } catch (err) {
+          // The note and toast carry the plugin's name already.
+          why = failed('taking a bay', err).slice(`${PLUGIN}: `.length)
+        }
         await update($, note, () => why)
         if (why) $.ui.toast(`browser-bays: ${why}`)
       }
@@ -689,7 +698,10 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__browser-bays__bay_info' }, async $ => {
     const text = await infoText($)
     return { result: text, text }
-  }).catch(toolFailed)
+  }).catch(($, e, next) => {
+    const text = failed('bay_info', next.error)
+    return { result: text, text }
+  })
 
   on('tool.run', { tool: 'mcp__browser-bays__bay_describe' }, async ($, e) => {
     const input = e as unknown as Brief
@@ -698,16 +710,21 @@ export const register: Register = on => {
     await showStatus($)
     const text = await infoText($)
     return { result: text, text }
-  }).catch(toolFailed)
+  }).catch(($, e, next) => {
+    const text = failed('bay_describe', next.error)
+    return { result: text, text }
+  })
 
   // Prints the bays too, so /bays answers where no pane can show (claude -p).
   on('command.run', { command: 'bays' }, async $ => {
     const text = await infoText($)
     await $.ui.open({ id: PANE, title: 'Browser bays' })
     return { text }
-  }).catch(commandFailed)
+  }).catch(($, e, next) => ({ text: failed('/bays', next.error) }))
 
-  on('command.run', { command: 'bay' }, async ($, e) => bayCommand($, e.args)).catch(commandFailed)
+  on('command.run', { command: 'bay' }, async ($, e) => bayCommand($, e.args)).catch(($, e, next) => ({
+    text: failed(`/bay ${e.args.trim()}`.trim(), next.error),
+  }))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
@@ -718,7 +735,7 @@ export const register: Register = on => {
       return (
         <Box>
           <Text dimColor>◌ no browser bay{why ? ` (${why})` : ''} </Text>
-          <Button key="bays" label="Bays" onPress={() => openPane($)} />
+          <Button key="bays" label="Bays" onPress={safely($, 'Bays', () => openPane($))} />
         </Box>
       )
     }
@@ -727,8 +744,8 @@ export const register: Register = on => {
       <Box>
         <Text color={bay.color} bold>● bay {bay.name}</Text>
         <Text dimColor> · {driverOf(bay).replace(/-devtools$/, '')} · {bay.headless ? 'headless' : 'visible'}{what ? ` · ${what}` : ''} </Text>
-        {!bay.headless && <Button key="focus" label="Focus" onPress={async () => { $.ui.toast(await focus($)) }} />}
-        <Button key="bays" label="Bays" onPress={() => openPane($)} />
+        {!bay.headless && <Button key="focus" label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />}
+        <Button key="bays" label="Bays" onPress={safely($, 'Bays', () => openPane($))} />
       </Box>
     )
   })
@@ -758,28 +775,28 @@ export const register: Register = on => {
                   {row.isChromeRunning ? ' · browser open' : ''}{' '}
                 </Text>
                 {row.state === 'mine' && !row.headless && (
-                  <Button key={`focus-${row.id}`} label="Focus" onPress={async () => { $.ui.toast(await focus($)) }} />
+                  <Button key={`focus-${row.id}`} label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />
                 )}
                 {row.state === 'free' && (
                   <Button
                     key={`take-${row.id}`}
                     label="Take"
-                    onPress={async () => {
+                    onPress={safely($, 'Take', async () => {
                       const why = await take($, row)
                       await showStatus($)
                       await refreshRows($)
                       $.ui.toast(why ?? `Now on bay ${row.name}`)
-                    }}
+                    })}
                   />
                 )}
                 {row.state === 'taken' && asking !== row.id && (
                   <Button
                     key={`free-${row.id}`}
                     label="Free"
-                    onPress={async () => {
+                    onPress={safely($, 'Free', async () => {
                       await refreshRows($)
                       await update($, freeing, () => row.id)
-                    }}
+                    })}
                   />
                 )}
               </Box>
@@ -792,11 +809,11 @@ export const register: Register = on => {
                   <Button
                     key={`free-confirm-${row.id}`}
                     label="Free it"
-                    onPress={async () => {
+                    onPress={safely($, 'Free', async () => {
                       $.ui.toast(await freeBay($, row))
-                    }}
+                    })}
                   />
-                  <Button key={`free-cancel-${row.id}`} label="Cancel" onPress={() => update($, freeing, () => null)} />
+                  <Button key={`free-cancel-${row.id}`} label="Cancel" onPress={safely($, 'Cancel', () => update($, freeing, () => null))} />
                 </Box>
               )}
               {row.ruleState === 'none' && (
@@ -805,10 +822,10 @@ export const register: Register = on => {
                   <Button
                     key={`allow-${row.id}`}
                     label="Allow"
-                    onPress={async () => {
+                    onPress={safely($, 'Allow', async () => {
                       $.ui.toast(await allowBay($, row))
                       await refreshRows($)
-                    }}
+                    })}
                   />
                 </Box>
               )}
@@ -817,7 +834,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
-        <Button key="refresh" label="Refresh" onPress={() => refreshRows($)} />
+        <Button key="refresh" label="Refresh" onPress={safely($, 'Refresh', () => refreshRows($))} />
       </Box>
     )
   })

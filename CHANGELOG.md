@@ -4,9 +4,10 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 
 ## Unreleased
 
+- `/bays` prints the bays as text as well as opening the pane, so it answers where no pane can show (`claude -p`).
 - `/bay allow` and an **Allow** button per bay in `/bays`: shows the allow rule auto mode needs for agents to click and type in a bay, for you to add with `/permissions`. The plugin never writes settings.
 - User settings are read through `$.settings.read`, not the file: under an organization policy that refuses plugin access to settings files, `/bays`, `/bay`, `bay_info` and `bay_describe` went unanswered.
-- `/bays`, `/bay`, `bay_info` and `bay_describe` answer with the error instead of going silent when something fails.
+- Every bay command, tool and button answers with what failed instead of going silent ("no hook answered") when something fails.
 - README: Permissions under auto mode.
 - `/bay free <name>` and a **Free** button per held bay in `/bays`: show who holds the bay and what for, then stop its browser server (only while the recorded PID is still that bay's server) and clear its claim and description, so another session can take it. Your own bay needs `--own`.
 
