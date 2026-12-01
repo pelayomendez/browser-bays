@@ -121,7 +121,7 @@ async function chromePid($: Dollar, bay: Bay): Promise<string | undefined> {
 async function refreshRows($: Dollar) {
   const { bays } = await config($)
   const mine = await read($, assigned)
-  const settings = await loadSettings($, await settingsPath($))
+  const settings = await loadSettings($)
   const list: BayRow[] = []
   for (const bay of bays) {
     const pid = await holderPid($, bay)
@@ -241,35 +241,21 @@ function toolPrefix(server: string) {
 
 // Auto mode: settings allow rules resolve before the classifier, and subagents
 // are judged against the main session's rules, so a bay whose edits should run
-// unattended needs one rule in the user's settings. The plugin never adds it on
-// its own: only the Allow button in /bays (a person's click) writes it.
+// unattended needs one rule in the user's settings. Plugins may only read
+// settings (through $.settings.read), never write them, so the plugin shows the
+// rule and the person adds it with /permissions.
 function allowRule(bay: Bay): string {
   return `${toolPrefix(`plugin:${PLUGIN}:${bay.id}`)}*`
-}
-
-async function settingsPath($: Dollar): Promise<string> {
-  const { stdout } = await $.process.run(['printenv', 'CLAUDE_CONFIG_DIR'])
-  if (stdout.trim()) return `${stdout.trim()}/settings.json`
-  const h = await $.process.run(['printenv', 'HOME'])
-  return `${h.stdout.trim()}/.claude/settings.json`
 }
 
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-// The user's settings as an object, {} when the file does not exist, or null
-// when it exists but cannot be read or is not a settings object. Writers must
-// stop on null: writing then would replace the user's file.
-async function loadSettings($: Dollar, path: string): Promise<Json | null> {
-  // Only a clear "no" means missing; an empty or odd answer means unknown.
-  const probe = await $.process.run(['sh', '-c', 'if test -e "$1"; then echo yes; elif test -d "$(dirname "$1")"; then echo no; fi', 'sh', path])
-  const seen = probe.stdout.trim()
-  if (seen === 'no') return {}
-  if (seen !== 'yes') return null
+// The user's settings as the engine loaded them ({} when there is no file), or
+// null when they cannot be read or are not a settings object.
+async function loadSettings($: Dollar): Promise<Json | null> {
   try {
-    const raw = await $.fs.read(path)
-    if (typeof raw !== 'string') return null
-    const parsed: unknown = JSON.parse(raw)
+    const parsed: unknown = await $.settings.read({ source: 'user' })
     if (!isObject(parsed)) return null
     if (parsed.permissions !== undefined && !isObject(parsed.permissions)) return null
     return parsed
@@ -284,8 +270,8 @@ function rules(settings: Json | null, list: 'allow' | 'ask' | 'deny'): string[] 
   return Array.isArray(v) ? v.filter((r): r is string => typeof r === 'string') : []
 }
 
-// What the user settings file says about a bay's tools. Project, local and
-// managed settings are not read, so this speaks for the user file only.
+// What the user settings say about a bay's tools. Project, local and managed
+// settings are not read, so this speaks for the user settings only.
 function bayRuleState(settings: Json | null, bay: Bay): RuleState {
   if (!settings) return 'unreadable'
   const rule = allowRule(bay)
@@ -295,22 +281,14 @@ function bayRuleState(settings: Json | null, bay: Bay): RuleState {
   return rules(settings, 'allow').some(r => r === rule || r === server) ? 'allowed' : 'none'
 }
 
+// Never writes settings: it names the rule for the person to add.
 async function allowBay($: Dollar, bay: Bay): Promise<string> {
-  const path = await settingsPath($)
   const rule = allowRule(bay)
-  const settings = await loadSettings($, path)
-  const state = bayRuleState(settings, bay)
-  if (!settings || state === 'unreadable') return `Could not read ${path} as settings, so it was left alone. Add "${rule}" to permissions.allow yourself (/permissions).`
-  if (state === 'allowed') return `Bay ${bay.name} is already allowed in ${path}.`
-  if (state === 'held') return `A deny or ask rule in ${path} covers bay ${bay.name}; an allow rule would not change that. Edit it yourself if you want the bay allowed.`
-  const permissions = isObject(settings.permissions) ? settings.permissions : {}
-  const next = { ...settings, permissions: { ...permissions, allow: [...rules(settings, 'allow'), rule] } }
-  try {
-    await $.fs.write(path, JSON.stringify(next, null, 2) + '\n')
-  } catch {
-    return `Could not write ${path}. Add "${rule}" to permissions.allow yourself (/permissions).`
-  }
-  return `Added "${rule}" to ${path}. Sessions and their subagents now drive bay ${bay.name} without auto-mode review.`
+  const state = bayRuleState(await loadSettings($), bay)
+  if (state === 'allowed') return `Bay ${bay.name} is already allowed in your user settings.`
+  if (state === 'held') return `A deny or ask rule in your user settings covers bay ${bay.name}; an allow rule would not change that. Edit it yourself if you want the bay allowed.`
+  const lead = state === 'unreadable' ? 'Could not read your user settings. ' : ''
+  return `${lead}To let sessions drive bay ${bay.name} without auto-mode review, add "${rule}" to permissions.allow in your user settings with /permissions.`
 }
 
 const RULE_WORDS: Record<RuleState, string> = {
@@ -322,11 +300,10 @@ const RULE_WORDS: Record<RuleState, string> = {
 
 async function allowText($: Dollar): Promise<string> {
   const { bays } = await config($)
-  const path = await settingsPath($)
-  const settings = await loadSettings($, path)
-  const out = [`Under auto mode, clicks and key presses in a bay need an allow rule. Your user settings (${path}):`]
+  const settings = await loadSettings($)
+  const out = ['Under auto mode, clicks and key presses in a bay need an allow rule. Your user settings:']
   for (const bay of bays) out.push(`  ${bay.emoji} ${bay.name.padEnd(6)} ${RULE_WORDS[bayRuleState(settings, bay)].padEnd(13)} ${allowRule(bay)}`)
-  out.push('Press Allow on a bay in /bays to add its rule, or add it with /permissions. Bays are shared: a rule covers every session that takes that bay. Rules in project or managed settings are not shown here.')
+  out.push('Add a bay\'s rule to permissions.allow with /permissions (Allow on a bay in /bays shows it). Bays are shared: a rule covers every session that takes that bay. Rules in project or managed settings are not shown here.')
   return out.join('\n')
 }
 
@@ -422,6 +399,95 @@ async function openPane($: Dollar) {
   await $.ui.open({ id: PANE, title: 'Browser bays' })
 }
 
+function failText(err: unknown): string {
+  return `browser-bays could not answer: ${err instanceof Error ? err.message : String(err)}`
+}
+
+// A command.run or tool.run hook that throws or overruns is skipped and leaves
+// the command or tool unanswered; these .catch handlers answer with the error.
+function toolFailed($: Dollar, _e: unknown, next: { error: unknown }) {
+  const text = failText(next.error)
+  return { result: text, text }
+}
+
+function commandFailed($: Dollar, _e: unknown, next: { error: unknown }) {
+  return { text: failText(next.error) }
+}
+
+async function bayCommand($: Dollar, args: string): Promise<{ text: string }> {
+  const raw = args.trim()
+  const [verb = '', ...restWords] = raw.split(/\s+/)
+  const rest = raw.slice(verb.length).trim()
+  const mine = await read($, assigned)
+
+  if (!verb) {
+    const bay = await effective($)
+    if (!bay) return { text: 'This session has no bay. Take one with /bay <name> (see /bays).' }
+    return {
+      text: [
+        `${bay.emoji} bay ${bay.name} · ${driverOf(bay)} · ${bay.headless ? 'headless' : 'visible'}`,
+        `app: ${bay.app ?? '—'}`,
+        `url: ${bay.url ?? '—'}`,
+        `port: ${bay.port ?? '—'}`,
+        `notes: ${bay.notes ?? '—'}`,
+      ].join('\n'),
+    }
+  }
+  if (verb === 'focus') return { text: await focus($) }
+
+  if (verb === 'allow') {
+    await openPane($)
+    return { text: await allowText($) }
+  }
+
+  if (verb === 'headless') {
+    if (!mine) return { text: 'This session has no bay.' }
+    const on_ = restWords[0] === 'on' ? true : restWords[0] === 'off' ? false : !mine.headless
+    await saveBay($, mine.id, { headless: on_ })
+    await showStatus($)
+    await update($, briefSent, () => null)
+    return { text: `Bay ${mine.name} set to ${on_ ? 'headless' : 'visible'}. It applies the next time the bay starts (a new session, or /bay ${mine.name} from another one).` }
+  }
+
+  if (verb === 'driver') {
+    const { drivers } = await config($)
+    const names = Object.keys(drivers)
+    if (!mine) return { text: 'This session has no bay.' }
+    if (!restWords[0]) {
+      return { text: `Bay ${mine.name} runs ${driverOf(mine)}. Drivers: ${names.map(n => `${n}${drivers[n]?.label ? ` (${drivers[n]?.label})` : ''}`).join(', ')}.` }
+    }
+    if (!drivers[restWords[0]]) return { text: `No driver "${restWords[0]}". Drivers: ${names.join(', ')} (add more under "drivers" in config.json).` }
+    await saveBay($, mine.id, { driver: restWords[0] })
+    await update($, briefSent, () => null)
+    await showStatus($)
+    return { text: `Bay ${mine.name} will run ${restWords[0]} the next time it starts (a new session, or taking it again from another session).` }
+  }
+
+  if (verb === 'app' || verb === 'url' || verb === 'notes' || verb === 'port') {
+    if (!mine) return { text: 'This session has no bay.' }
+    await setBrief($, { [verb]: rest })
+    return { text: rest ? `This session's ${verb}: ${rest}` : `Cleared this session's ${verb}.` }
+  }
+
+  if (verb === 'save') {
+    if (!mine) return { text: 'This session has no bay.' }
+    const b = await read($, brief)
+    await saveBay($, mine.id, b)
+    await update($, brief, () => ({}))
+    await writeSharedBrief($)
+    return { text: `Saved as bay ${mine.name}'s defaults.` }
+  }
+
+  const { bays } = await config($)
+  const bay = bays.find(b => b.name.toLowerCase() === verb.toLowerCase() || b.id === verb)
+  if (!bay) return { text: `No bay "${verb}". Bays: ${bays.map(b => b.name).join(', ')}.` }
+  if (mine?.id === bay.id) return { text: `This session already holds bay ${bay.name}.` }
+  const why = await take($, bay)
+  await showStatus($)
+  await refreshRows($)
+  return { text: why ?? `Now on bay ${bay.name} ${bay.emoji}${mine ? ` (bay ${mine.name} released)` : ''}.` }
+}
+
 export const register: Register = on => {
   const isOurs = (server: string) => server.startsWith(`plugin:${PLUGIN}:`)
 
@@ -515,7 +581,7 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__browser-bays__bay_info' }, async $ => {
     const text = await infoText($)
     return { result: text, text }
-  })
+  }).catch(toolFailed)
 
   on('tool.run', { tool: 'mcp__browser-bays__bay_describe' }, async ($, e) => {
     const input = e as unknown as Brief
@@ -524,86 +590,16 @@ export const register: Register = on => {
     await showStatus($)
     const text = await infoText($)
     return { result: text, text }
-  })
+  }).catch(toolFailed)
 
+  // Prints the bays too, so /bays answers where no pane can show (claude -p).
   on('command.run', { command: 'bays' }, async $ => {
-    await openPane($)
-    return { text: 'Browser bays pane opened.' }
-  })
+    const text = await infoText($)
+    await $.ui.open({ id: PANE, title: 'Browser bays' })
+    return { text }
+  }).catch(commandFailed)
 
-  on('command.run', { command: 'bay' }, async ($, e) => {
-    const raw = e.args.trim()
-    const [verb = '', ...restWords] = raw.split(/\s+/)
-    const rest = raw.slice(verb.length).trim()
-    const mine = await read($, assigned)
-
-    if (!verb) {
-      const bay = await effective($)
-      if (!bay) return { text: 'This session has no bay. Take one with /bay <name> (see /bays).' }
-      return {
-        text: [
-          `${bay.emoji} bay ${bay.name} · ${driverOf(bay)} · ${bay.headless ? 'headless' : 'visible'}`,
-          `app: ${bay.app ?? '—'}`,
-          `url: ${bay.url ?? '—'}`,
-          `port: ${bay.port ?? '—'}`,
-          `notes: ${bay.notes ?? '—'}`,
-        ].join('\n'),
-      }
-    }
-    if (verb === 'focus') return { text: await focus($) }
-
-    if (verb === 'allow') {
-      await openPane($)
-      return { text: await allowText($) }
-    }
-
-    if (verb === 'headless') {
-      if (!mine) return { text: 'This session has no bay.' }
-      const on_ = restWords[0] === 'on' ? true : restWords[0] === 'off' ? false : !mine.headless
-      await saveBay($, mine.id, { headless: on_ })
-      await showStatus($)
-      await update($, briefSent, () => null)
-      return { text: `Bay ${mine.name} set to ${on_ ? 'headless' : 'visible'}. It applies the next time the bay starts (a new session, or /bay ${mine.name} from another one).` }
-    }
-
-    if (verb === 'driver') {
-      const { drivers } = await config($)
-      const names = Object.keys(drivers)
-      if (!mine) return { text: 'This session has no bay.' }
-      if (!restWords[0]) {
-        return { text: `Bay ${mine.name} runs ${driverOf(mine)}. Drivers: ${names.map(n => `${n}${drivers[n]?.label ? ` (${drivers[n]?.label})` : ''}`).join(', ')}.` }
-      }
-      if (!drivers[restWords[0]]) return { text: `No driver "${restWords[0]}". Drivers: ${names.join(', ')} (add more under "drivers" in config.json).` }
-      await saveBay($, mine.id, { driver: restWords[0] })
-      await update($, briefSent, () => null)
-      await showStatus($)
-      return { text: `Bay ${mine.name} will run ${restWords[0]} the next time it starts (a new session, or taking it again from another session).` }
-    }
-
-    if (verb === 'app' || verb === 'url' || verb === 'notes' || verb === 'port') {
-      if (!mine) return { text: 'This session has no bay.' }
-      await setBrief($, { [verb]: rest })
-      return { text: rest ? `This session's ${verb}: ${rest}` : `Cleared this session's ${verb}.` }
-    }
-
-    if (verb === 'save') {
-      if (!mine) return { text: 'This session has no bay.' }
-      const b = await read($, brief)
-      await saveBay($, mine.id, b)
-      await update($, brief, () => ({}))
-      await writeSharedBrief($)
-      return { text: `Saved as bay ${mine.name}'s defaults.` }
-    }
-
-    const { bays } = await config($)
-    const bay = bays.find(b => b.name.toLowerCase() === verb.toLowerCase() || b.id === verb)
-    if (!bay) return { text: `No bay "${verb}". Bays: ${bays.map(b => b.name).join(', ')}.` }
-    if (mine?.id === bay.id) return { text: `This session already holds bay ${bay.name}.` }
-    const why = await take($, bay)
-    await showStatus($)
-    await refreshRows($)
-    return { text: why ?? `Now on bay ${bay.name} ${bay.emoji}${mine ? ` (bay ${mine.name} released)` : ''}.` }
-  })
+  on('command.run', { command: 'bay' }, async ($, e) => bayCommand($, e.args)).catch(commandFailed)
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
