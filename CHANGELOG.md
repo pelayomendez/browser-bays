@@ -4,7 +4,9 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 
 ## Unreleased
 
-- `/bay allow` and an **Allow** button per bay in `/bays`: shows the allow rule auto mode needs for agents to click and type in a bay, and adds it to your user settings only when you press Allow.
+- `/bay allow` and an **Allow** button per bay in `/bays`: shows the allow rule auto mode needs for agents to click and type in a bay, for you to add with `/permissions`. The plugin never writes settings.
+- User settings are read through `$.settings.read`, not the file: under an organization policy that refuses plugin access to settings files, `/bays`, `/bay`, `bay_info` and `bay_describe` went unanswered.
+- `/bays`, `/bay`, `bay_info` and `bay_describe` answer with the error instead of going silent when something fails.
 - README: Permissions under auto mode.
 
 ## 0.1.0
