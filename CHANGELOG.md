@@ -8,6 +8,7 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 - User settings are read through `$.settings.read`, not the file: under an organization policy that refuses plugin access to settings files, `/bays`, `/bay`, `bay_info` and `bay_describe` went unanswered.
 - `/bays`, `/bay`, `bay_info` and `bay_describe` answer with the error instead of going silent when something fails.
 - README: Permissions under auto mode.
+- `/bay free <name>` and a **Free** button per held bay in `/bays`: show who holds the bay and what for, then stop its browser server (only while the recorded PID is still that bay's server) and clear its claim and description, so another session can take it. Your own bay needs `--own`.
 
 ## 0.1.0
 

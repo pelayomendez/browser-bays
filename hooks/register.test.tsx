@@ -1,5 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 const BAND = {
   plugin: 'browser-bays',
@@ -173,4 +174,141 @@ test('/bays answers with text when the user settings are unreadable', async ($, 
   expect(typeof (res as { text?: string }).text).toBe('string')
   expect((res as { text?: string }).text).toContain('All bays:')
   expect((res as { text?: string }).text).toContain('- red: free')
+})
+
+type TestOn = Parameters<TestBody>[1]
+type Engine = Parameters<TestBody>[0]
+
+// A slash command as the person types it at the prompt.
+const slash = ($: Engine, command: string, args = '') =>
+  $.command.run({ command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
+
+// A machine with green (bay-3) held by another session's live server, and the
+// organization's sec-default guard: any process call naming a settings file is
+// refused, as it is in a session (that refusal broke /bay, /bays and bay_info).
+function world(on: TestOn, opts: { command?: string; isAlive?: boolean } = {}) {
+  const run = '/home/t/.browser-bays/run'
+  const files = new Map<string, string>([
+    [`${run}/bay-3.pid`, '300'],
+    [`${run}/bay-3.brief.json`, JSON.stringify({ app: 'Scene Builder', notes: 'night run' })],
+  ])
+  const signals: string[][] = []
+  const command = opts.command ?? 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-3 --chromeArg=--window-name=green'
+  const isAlive = opts.isAlive ?? true
+  const ok = (stdout = '', exitCode = 0) => ({ value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    const argv = e.argv
+    if (argv.some(a => a.includes('settings.json'))) throw new Error('a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read')
+    if (argv[0] === 'printenv') return ok(argv[1] === 'HOME' ? '/home/t\n' : '')
+    if (argv[0] === 'kill' && argv[1] === '-0') return ok('', isAlive && argv[2] === '300' ? 0 : 1)
+    if (argv[0] === 'kill') {
+      signals.push([...argv])
+      return ok()
+    }
+    if (argv[0] === 'ps' && argv.includes('-p')) return isAlive && argv.at(-1) === '300' ? ok(`${command}\n`) : ok('', 1)
+    if (argv[0] === 'rm') {
+      files.delete(argv.at(-1) ?? '')
+      return ok()
+    }
+    return ok()
+  })
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('settings.read', () => ({ value: { permissions: { allow: ['mcp__plugin_browser-bays_bay-1__*'] } } }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.invalidate', () => ({ value: undefined }) as never)
+  return { files, signals, run }
+}
+
+test('/bays, /bay <name>, /bay allow and bay_info answer while settings files are closed to plugins', async ($, on) => {
+  world(on)
+  expect((await slash($, 'bays')).text).toContain('All bays:')
+  expect((await slash($, 'bay', 'green')).text).toContain('held by another session')
+  const allow = (await slash($, 'bay', 'allow')).text ?? ''
+  expect(allow).toContain('red    allowed')
+  expect(allow).toContain('blue   no rule')
+  const info = await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('green: another session')
+})
+
+test('/bay free shows who holds a bay and frees it only on --yes', async ($, on) => {
+  const { files, signals, run } = world(on)
+  const ask = (await slash($, 'bay', 'free green')).text ?? ''
+  expect(ask).toContain('held by pid 300')
+  expect(ask).toContain('app: Scene Builder')
+  expect(ask).toContain('/bay free green --yes')
+  expect(signals).toEqual([])
+
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain('Bay green freed')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+  expect(files.has(`${run}/bay-3.pid`)).toBe(false)
+  expect(files.get(`${run}/bay-3.brief.json`)).toBe('{}')
+})
+
+test('/bay free never signals a PID that is no longer the bay server', async ($, on) => {
+  const { files, signals, run } = world(on, { command: 'node /somewhere/else.js --userDataDir /home/t/.browser-bays/profiles/bay-30' })
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain("no longer this bay's server")
+  expect(signals).toEqual([])
+  expect(files.has(`${run}/bay-3.pid`)).toBe(false)
+})
+
+test('/bay free clears a bay whose server already exited', async ($, on) => {
+  const { files, signals, run } = world(on, { isAlive: false })
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain('had already exited')
+  expect(signals).toEqual([])
+  expect(files.get(`${run}/bay-3.brief.json`)).toBe('{}')
+})
+
+test("/bay free refuses this session's own bay unless --own", async ($, on) => {
+  const { signals } = world(on)
+  // Green is this session's until the plugin writes `assigned`.
+  let isMine = true
+  on('state.set', (_, e, next) => {
+    if (e.key === 'assigned') isMine = false
+    return next(e)
+  })
+  on('state.get', (_, e, next) =>
+    isMine && e.key === 'assigned'
+      ? ({
+          value: {
+            value: { shape: 'assigned-1', value: { id: 'bay-3', name: 'green', color: '#30A46C', emoji: '🟢', headless: false, server: 'plugin:browser-bays:bay-3' } },
+            version: 1,
+          },
+        } as never)
+      : next(e),
+  )
+  const text = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(text).toContain("this session's own bay")
+  expect(signals).toEqual([])
+  const own = (await slash($, 'bay', 'free green --own --yes')).text ?? ''
+  expect(own).toContain('Bay green freed')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+})
+
+test('the bays pane frees a held bay after showing who holds it', async ($, on) => {
+  const { signals } = world(on)
+  await slash($, 'bays')
+  const ui = await $.ui.mount({ plugin: 'browser-bays', component: 'Pane', requestId: 'browser-bays', surface: 'terminal', props: { bodyColumns: 160, view: {} } } as never)
+  const press = (key: string) => (ui as unknown as { press: (q: unknown) => Promise<void> }).press({ type: 'Button', key })
+  expect(await ui.find({ type: 'Button', key: 'free-bay-1' })).toBeUndefined()
+  await press('free-bay-3')
+  expect((await ui.find({ type: 'Text', text: /Free bay green\?/ }))?.text).toContain('Scene Builder')
+  expect(signals).toEqual([])
+  await press('free-confirm-bay-3')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+  expect(await ui.find({ type: 'Button', key: 'free-bay-3' })).toBeUndefined()
+  await ui.unmount()
 })

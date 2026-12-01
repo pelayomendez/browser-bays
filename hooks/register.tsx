@@ -18,6 +18,7 @@ const note = atom({ plugin: 'browser-bays', key: 'note' } as const, null)
 const brief = atom({ plugin: 'browser-bays', key: 'brief' } as const, {})
 const briefSent = atom({ plugin: 'browser-bays', key: 'briefSent' } as const, null)
 const retired = atom({ plugin: 'browser-bays', key: 'retired' } as const, [])
+const freeing = atom({ plugin: 'browser-bays', key: 'freeing' } as const, null)
 
 const DEFAULT_BAYS: Bay[] = [
   { id: 'bay-1', name: 'red', color: '#E5484D', emoji: '🔴', headless: false },
@@ -169,6 +170,111 @@ async function release($: Dollar, bay: Bay) {
   $.ui.invalidate('tool.list')
   const pid = await holderPid($, bay)
   if (pid) await $.process.run(['kill', pid])
+}
+
+type Holder = {
+  /** The PID the bay's launcher recorded, live or not. */
+  pid?: string
+  isAlive: boolean
+  /** The live PID is still this bay's server (its command line names the bay's profile). */
+  isServer: boolean
+  brief?: Brief
+}
+
+// Whether a command line is this bay's server: the driver started on the
+// bay's own profile, or its launcher still preparing it. The profile must end
+// at a word boundary, so bay-1 never matches bay-1-firefox-devtools or bay-10.
+function isServerOf(command: string, bay: Bay, profile: string): boolean {
+  const at = (needle: string) => {
+    const i = command.indexOf(needle)
+    return i >= 0 && /^(\s|$)/.test(command.slice(i + needle.length))
+  }
+  if (at(`/bay-server ${bay.id}`)) return true
+  return driverOf(bay) === 'chrome-devtools' ? at(`--userDataDir ${profile}`) || at(`--userDataDir=${profile}`) : at(profile)
+}
+
+async function holderOf($: Dollar, bay: Bay): Promise<Holder> {
+  const brief = await sharedBrief($, bay)
+  let pid: string | undefined
+  try {
+    const raw = await $.fs.read(`${await home($)}/run/${bay.id}.pid`)
+    pid = (typeof raw === 'string' ? raw : '').trim()
+  } catch {
+    pid = undefined
+  }
+  if (!pid || !/^\d+$/.test(pid)) return { isAlive: false, isServer: false, brief }
+  const ps = await $.process.run(['ps', '-o', 'command=', '-p', pid])
+  const command = ps.stdout.trim()
+  if (ps.exitCode !== 0 || !command) return { pid, isAlive: false, isServer: false, brief }
+  return { pid, isAlive: true, isServer: isServerOf(command, bay, await profileOf($, bay)), brief }
+}
+
+function holderText(bay: Bay, h: Holder): string {
+  const who = !h.pid
+    ? 'no server recorded'
+    : !h.isAlive
+      ? `server pid ${h.pid}, already exited`
+      : h.isServer
+        ? `held by pid ${h.pid}, its browser server`
+        : `pid ${h.pid} is running, but it is no longer this bay's server`
+  const b = h.brief ?? {}
+  const what = [b.app && `app: ${b.app}`, b.url && `url: ${b.url}`, b.port && `port ${b.port}`, b.notes && `notes: ${b.notes}`].filter(Boolean).join(' · ')
+  return `Bay ${bay.name}: ${who}${what ? ` · ${what}` : ''}`
+}
+
+// Frees a bay another session left behind (dead or idle): stops its server by
+// the recorded PID, but only while that PID is still the bay's own server, then
+// clears the claim (run/<bay>.pid) and the description (run/<bay>.brief.json),
+// so any session can take it.
+async function freeBay($: Dollar, bay: Bay): Promise<string> {
+  const h = await holderOf($, bay)
+  let did: string
+  if (h.pid && h.isAlive && h.isServer) {
+    const { exitCode, stderr } = await $.process.run(['kill', '-TERM', h.pid])
+    if (exitCode !== 0) return `Could not stop bay ${bay.name}'s server (pid ${h.pid}): ${stderr.trim() || `kill exited ${exitCode}`}. Nothing was cleared.`
+    did = `stopped its server (pid ${h.pid})`
+  } else if (h.pid && h.isAlive) {
+    did = `left pid ${h.pid} alone, as it is no longer this bay's server`
+  } else if (h.pid) {
+    did = `its server (pid ${h.pid}) had already exited`
+  } else {
+    did = 'no server was recorded'
+  }
+  const run = `${await home($)}/run`
+  await $.process.run(['rm', '-f', `${run}/${bay.id}.pid`])
+  await $.fs.write(`${run}/${bay.id}.brief.json`, '{}')
+  const mine = await read($, assigned)
+  if (mine?.id === bay.id) {
+    await update($, assigned, () => null)
+    await update($, retired, list => (list.includes(bay.id) ? list : [...list, bay.id]))
+    await update($, brief, () => ({}))
+    await update($, briefSent, () => null)
+    $.ui.invalidate('tool.list')
+  }
+  await update($, freeing, () => null)
+  await refreshRows($)
+  await showStatus($)
+  return `Bay ${bay.name} freed: ${did}. Any session can take it now (/bay ${bay.name}).`
+}
+
+// /bay free [name] [--yes] [--own]: shows the holder first and frees only on
+// --yes; this session's own bay needs --own as well.
+async function freeCommand($: Dollar, words: string[]): Promise<string> {
+  const flags = new Set(words.filter(w => w.startsWith('--')))
+  const name = words.find(w => !w.startsWith('--'))
+  const mine = await read($, assigned)
+  const { bays } = await config($)
+  const bay = name ? bays.find(b => b.name.toLowerCase() === name.toLowerCase() || b.id === name) : mine ?? undefined
+  if (!bay) return name ? `No bay "${name}". Bays: ${bays.map(b => b.name).join(', ')}.` : 'Name the bay to free: /bay free <name> (see /bays).'
+  if (mine?.id === bay.id && !flags.has('--own')) {
+    return `Bay ${bay.name} is this session's own bay. To give it up and free it: /bay free ${bay.name} --own --yes`
+  }
+  const h = await holderOf($, bay)
+  if (!flags.has('--yes')) {
+    const effect = h.isAlive && h.isServer ? 'Freeing stops that server and its browser; the session holding it loses the bay.' : 'Freeing clears its claim and description.'
+    return `${holderText(bay, h)}\n${effect} To free it: /bay free ${bay.name}${mine?.id === bay.id ? ' --own' : ''} --yes`
+  }
+  return `${holderText(bay, h)}\n${await freeBay($, bay)}`
 }
 
 async function rawConfig($: Dollar): Promise<Record<string, unknown>> {
@@ -435,6 +541,8 @@ async function bayCommand($: Dollar, args: string): Promise<{ text: string }> {
   }
   if (verb === 'focus') return { text: await focus($) }
 
+  if (verb === 'free') return { text: await freeCommand($, restWords) }
+
   if (verb === 'allow') {
     await openPane($)
     return { text: await allowText($) }
@@ -519,7 +627,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'bays', description: 'Show the browser bays and which session holds each' })
     await $.command.register({
       name: 'bay',
-      description: 'This session’s browser bay: /bay, /bay <name>, /bay focus, /bay allow, /bay driver <name>, /bay headless on|off, /bay app|url|port|notes <text>, /bay save',
+      description: 'This session’s browser bay: /bay, /bay <name>, /bay focus, /bay allow, /bay free <name>, /bay driver <name>, /bay headless on|off, /bay app|url|port|notes <text>, /bay save',
     })
     await $.tool.register({
       name: 'bay_info',
@@ -629,6 +737,7 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const list = await read($, rows)
     const b = await read($, brief)
+    const asking = await read($, freeing)
     return (
       <Box flexDirection="column">
         {list.length === 0 && <Text dimColor>No bays configured.</Text>}
@@ -663,7 +772,33 @@ export const register: Register = on => {
                     }}
                   />
                 )}
+                {row.state === 'taken' && asking !== row.id && (
+                  <Button
+                    key={`free-${row.id}`}
+                    label="Free"
+                    onPress={async () => {
+                      await refreshRows($)
+                      await update($, freeing, () => row.id)
+                    }}
+                  />
+                )}
               </Box>
+              {row.state === 'taken' && asking === row.id && (
+                <Box>
+                  <Text color={row.color}>
+                    {'   '}Free bay {row.name}? Held by pid {row.holderPid}
+                    {[app, notes].filter(Boolean).length ? ` (${[app, notes].filter(Boolean).join(' · ')})` : ''}. This stops its browser server; that session loses the bay.{' '}
+                  </Text>
+                  <Button
+                    key={`free-confirm-${row.id}`}
+                    label="Free it"
+                    onPress={async () => {
+                      $.ui.toast(await freeBay($, row))
+                    }}
+                  />
+                  <Button key={`free-cancel-${row.id}`} label="Cancel" onPress={() => update($, freeing, () => null)} />
+                </Box>
+              )}
               {row.ruleState === 'none' && (
                 <Box>
                   <Text dimColor>   edits ask under auto mode </Text>
