@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 const BAND = {
@@ -98,7 +99,7 @@ test('a pane row whose bay a deny or ask rule covers says so and offers no Allow
   await ui.unmount()
 })
 
-for (const [label, body, probe] of [['invalid JSON', '{ "hooks": ', 'yes'], ['null', 'null', 'yes'], ['an array', '[]', 'yes'], ['string permissions', '{"permissions":"x"}', 'yes'], ['an existence check that answered nothing', '{}', '']] as const) {
+for (const [label, body, probe] of [['invalid JSON', '{ "hooks": ', 'yes'], ['null', 'null', 'yes'], ['an array', '[]', 'yes'], ['string permissions', '{"permissions":"x"}', 'yes'], ['an existence check that failed', '{}', '']] as const) {
   test(`Allow leaves a settings file holding ${label} untouched`, async ($, on) => {
     const writes: string[] = []
     let stub = true
@@ -113,8 +114,12 @@ for (const [label, body, probe] of [['invalid JSON', '{ "hooks": ', 'yes'], ['nu
     on('ui.toast', () => ({ value: undefined }) as never)
         on('process.run', (_, e) => {
       const argv = (e as { argv?: string[]; command?: string[] }).argv ?? (e as { command?: string[] }).command ?? []
-      const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : argv[0] === 'sh' ? `${probe}\n` : ''
+      const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : ''
       return { value: { stdout: out, stderr: '', code: 0 } } as never
+    })
+    on('fs.exists', () => {
+      if (!probe) throw new Error('refused')
+      return { value: true } as never
     })
     on('fs.read', () => ({ value: body }) as never)
     on('fs.write', (_, e) => {
@@ -144,9 +149,10 @@ test('Allow adds the bay rule and keeps the rest of the settings file', async ($
   })
   on('process.run', (_, e) => {
     const argv = (e as { argv?: string[]; command?: string[] }).argv ?? (e as { command?: string[] }).command ?? []
-    const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : argv[0] === 'sh' ? 'yes\n' : ''
+    const out = argv[0] === 'printenv' ? (argv[1] === 'HOME' ? '/home/t\n' : '') : ''
     return { value: { stdout: out, stderr: '', code: 0 } } as never
   })
+  on('fs.exists', () => ({ value: true }) as never)
   on('fs.read', () => ({ value: '{"env":{"A":"1"},"permissions":{"allow":["Bash(ls)"]}}' }) as never)
   on('fs.write', (_, e) => {
     const w = e as { path?: string; content?: string; data?: string; text?: string }
@@ -163,4 +169,44 @@ test('Allow adds the bay rule and keeps the rest of the settings file', async ($
     permissions: { allow: ['Bash(ls)', 'mcp__plugin_browser-bays_bay-2__*'] },
   })
   await ui.unmount()
+})
+
+// A policy plugin refuses any process that names a settings file; the refusal
+// rejects the call, as a test hook that throws does.
+const POLICY = 'a Claude Code settings file is not for plugins outside policy to write'
+
+function host(on: On, refuse: (argv: string[]) => string | null) {
+  on('process.run', (_, e) => {
+    const argv = (e as { argv?: string[] }).argv ?? []
+    const why = refuse(argv)
+    if (why) throw new Error(why)
+    const out = argv[0] === 'printenv' && argv[1] === 'HOME' ? '/home/t\n' : ''
+    return { value: { stdout: out, stderr: '', exitCode: 1 } } as never
+  })
+  on('fs.read', () => {
+    throw new Error('ENOENT')
+  })
+  on('fs.exists', () => ({ value: false }) as never)
+  on('settings.read', () => ({ value: { permissions: { allow: [] } } }) as never)
+  on('ui.open', () => ({ value: { isDrawn: true } }) as never)
+}
+
+test('under a policy that refuses processes naming a settings file, /bay allow, /bays and bay_info still answer', async ($, on) => {
+  host(on, argv => (argv.some(a => a.includes('settings.json')) ? POLICY : null))
+  const allow = await $.command.run({ command: 'bay', args: 'allow' } as never)
+  expect(allow.text).toContain('mcp__plugin_browser-bays_bay-1__*')
+  expect(allow.text).toContain('no rule')
+  expect((await $.command.run({ command: 'bays', args: '' } as never)).text).toBe('Browser bays pane opened.')
+  const info = await $.tool.call({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('All bays:')
+})
+
+test('a helper that throws gets an answer naming what failed, not silence', async ($, on) => {
+  host(on, () => 'ps: cannot start')
+  const bays = await $.command.run({ command: 'bays', args: '' } as never)
+  expect(bays.text).toContain('browser-bays: /bays failed')
+  expect(bays.text).toContain('process.run')
+  expect((await $.command.run({ command: 'bay', args: 'allow' } as never)).text).toContain('browser-bays: /bay allow failed')
+  const info = await $.tool.call({ tool: 'mcp__browser-bays__bay_info' } as never)
+  expect(JSON.stringify(info)).toContain('browser-bays: bay_info failed')
 })

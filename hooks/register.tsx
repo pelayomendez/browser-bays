@@ -121,7 +121,7 @@ async function chromePid($: Dollar, bay: Bay): Promise<string | undefined> {
 async function refreshRows($: Dollar) {
   const { bays } = await config($)
   const mine = await read($, assigned)
-  const settings = await loadSettings($, await settingsPath($))
+  const settings = await userSettings($)
   const list: BayRow[] = []
   for (const bay of bays) {
     const pid = await holderPid($, bay)
@@ -257,16 +257,28 @@ async function settingsPath($: Dollar): Promise<string> {
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-// The user's settings as an object, {} when the file does not exist, or null
+// The user's settings for showing rule states, read through $.settings so no
+// process names a settings file: a policy plugin may refuse a $.process.run
+// that does, and the refusal threw out of every hook that listed the bays.
+// null when the read fails or the answer is not a settings object.
+async function userSettings($: Dollar): Promise<Json | null> {
+  try {
+    const s: unknown = await $.settings.read({ source: 'user' })
+    if (!isObject(s)) return null
+    if (s.permissions !== undefined && !isObject(s.permissions)) return null
+    return s
+  } catch {
+    return null
+  }
+}
+
+// The user's settings file as an object, {} when it does not exist, or null
 // when it exists but cannot be read or is not a settings object. Writers must
 // stop on null: writing then would replace the user's file.
 async function loadSettings($: Dollar, path: string): Promise<Json | null> {
-  // Only a clear "no" means missing; an empty or odd answer means unknown.
-  const probe = await $.process.run(['sh', '-c', 'if test -e "$1"; then echo yes; elif test -d "$(dirname "$1")"; then echo no; fi', 'sh', path])
-  const seen = probe.stdout.trim()
-  if (seen === 'no') return {}
-  if (seen !== 'yes') return null
   try {
+    // Rejects when refused or unclear: that is unknown, not missing.
+    if (!(await $.fs.exists(path))) return {}
     const raw = await $.fs.read(path)
     if (typeof raw !== 'string') return null
     const parsed: unknown = JSON.parse(raw)
@@ -308,7 +320,7 @@ async function allowBay($: Dollar, bay: Bay): Promise<string> {
   try {
     await $.fs.write(path, JSON.stringify(next, null, 2) + '\n')
   } catch {
-    return `Could not write ${path}. Add "${rule}" to permissions.allow yourself (/permissions).`
+    return `Could not write ${path} (a policy may keep plugins out of settings files). Add "${rule}" to permissions.allow yourself (/permissions).`
   }
   return `Added "${rule}" to ${path}. Sessions and their subagents now drive bay ${bay.name} without auto-mode review.`
 }
@@ -323,7 +335,7 @@ const RULE_WORDS: Record<RuleState, string> = {
 async function allowText($: Dollar): Promise<string> {
   const { bays } = await config($)
   const path = await settingsPath($)
-  const settings = await loadSettings($, path)
+  const settings = await userSettings($)
   const out = [`Under auto mode, clicks and key presses in a bay need an allow rule. Your user settings (${path}):`]
   for (const bay of bays) out.push(`  ${bay.emoji} ${bay.name.padEnd(6)} ${RULE_WORDS[bayRuleState(settings, bay)].padEnd(13)} ${allowRule(bay)}`)
   out.push('Press Allow on a bay in /bays to add its rule, or add it with /permissions. Bays are shared: a rule covers every session that takes that bay. Rules in project or managed settings are not shown here.')
@@ -417,6 +429,24 @@ async function infoText($: Dollar): Promise<string> {
   return out.join('\n')
 }
 
+// A hook that throws is skipped and the person sees "no hook answered"; each
+// entry point answers with what failed instead.
+function failed(what: string, err: unknown): string {
+  const why = typeof err === 'object' && err !== null && 'message' in err ? String((err as { message?: unknown }).message ?? '') : String(err ?? '')
+  return `browser-bays: ${what} failed${why ? `: ${why}` : ''}`
+}
+
+// A button press that throws would do nothing visible; say what failed.
+function safely($: Dollar, what: string, run: () => Promise<unknown>) {
+  return async () => {
+    try {
+      await run()
+    } catch (err) {
+      $.ui.toast(failed(what, err))
+    }
+  }
+}
+
 async function openPane($: Dollar) {
   await refreshRows($)
   await $.ui.open({ id: PANE, title: 'Browser bays' })
@@ -485,7 +515,13 @@ export const register: Register = on => {
     if (!(await read($, assigned))) {
       const { autoAssign } = await config($)
       if (autoAssign && e.isInteractive) {
-        const why = await assignFirstFree($)
+        let why: string | null
+        try {
+          why = await assignFirstFree($)
+        } catch (err) {
+          // The note and toast carry the plugin's name already.
+          why = failed('taking a bay', err).slice(`${PLUGIN}: `.length)
+        }
         await update($, note, () => why)
         if (why) $.ui.toast(`browser-bays: ${why}`)
       }
@@ -515,6 +551,9 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__browser-bays__bay_info' }, async $ => {
     const text = await infoText($)
     return { result: text, text }
+  }).catch(($, e, next) => {
+    const text = failed('bay_info', next.error)
+    return { result: text, text }
   })
 
   on('tool.run', { tool: 'mcp__browser-bays__bay_describe' }, async ($, e) => {
@@ -524,12 +563,15 @@ export const register: Register = on => {
     await showStatus($)
     const text = await infoText($)
     return { result: text, text }
+  }).catch(($, e, next) => {
+    const text = failed('bay_describe', next.error)
+    return { result: text, text }
   })
 
   on('command.run', { command: 'bays' }, async $ => {
     await openPane($)
     return { text: 'Browser bays pane opened.' }
-  })
+  }).catch(($, e, next) => ({ text: failed('/bays', next.error) }))
 
   on('command.run', { command: 'bay' }, async ($, e) => {
     const raw = e.args.trim()
@@ -603,7 +645,7 @@ export const register: Register = on => {
     await showStatus($)
     await refreshRows($)
     return { text: why ?? `Now on bay ${bay.name} ${bay.emoji}${mine ? ` (bay ${mine.name} released)` : ''}.` }
-  })
+  }).catch(($, e, next) => ({ text: failed(`/bay ${e.args.trim()}`.trim(), next.error) }))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
@@ -614,7 +656,7 @@ export const register: Register = on => {
       return (
         <Box>
           <Text dimColor>◌ no browser bay{why ? ` (${why})` : ''} </Text>
-          <Button key="bays" label="Bays" onPress={() => openPane($)} />
+          <Button key="bays" label="Bays" onPress={safely($, 'Bays', () => openPane($))} />
         </Box>
       )
     }
@@ -623,8 +665,8 @@ export const register: Register = on => {
       <Box>
         <Text color={bay.color} bold>● bay {bay.name}</Text>
         <Text dimColor> · {driverOf(bay).replace(/-devtools$/, '')} · {bay.headless ? 'headless' : 'visible'}{what ? ` · ${what}` : ''} </Text>
-        {!bay.headless && <Button key="focus" label="Focus" onPress={async () => { $.ui.toast(await focus($)) }} />}
-        <Button key="bays" label="Bays" onPress={() => openPane($)} />
+        {!bay.headless && <Button key="focus" label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />}
+        <Button key="bays" label="Bays" onPress={safely($, 'Bays', () => openPane($))} />
       </Box>
     )
   })
@@ -653,18 +695,18 @@ export const register: Register = on => {
                   {row.isChromeRunning ? ' · browser open' : ''}{' '}
                 </Text>
                 {row.state === 'mine' && !row.headless && (
-                  <Button key={`focus-${row.id}`} label="Focus" onPress={async () => { $.ui.toast(await focus($)) }} />
+                  <Button key={`focus-${row.id}`} label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />
                 )}
                 {row.state === 'free' && (
                   <Button
                     key={`take-${row.id}`}
                     label="Take"
-                    onPress={async () => {
+                    onPress={safely($, 'Take', async () => {
                       const why = await take($, row)
                       await showStatus($)
                       await refreshRows($)
                       $.ui.toast(why ?? `Now on bay ${row.name}`)
-                    }}
+                    })}
                   />
                 )}
               </Box>
@@ -674,10 +716,10 @@ export const register: Register = on => {
                   <Button
                     key={`allow-${row.id}`}
                     label="Allow"
-                    onPress={async () => {
+                    onPress={safely($, 'Allow', async () => {
                       $.ui.toast(await allowBay($, row))
                       await refreshRows($)
-                    }}
+                    })}
                   />
                 </Box>
               )}
@@ -686,7 +728,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
-        <Button key="refresh" label="Refresh" onPress={() => refreshRows($)} />
+        <Button key="refresh" label="Refresh" onPress={safely($, 'Refresh', () => refreshRows($))} />
       </Box>
     )
   })
