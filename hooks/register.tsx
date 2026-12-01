@@ -19,6 +19,7 @@ const brief = atom({ plugin: 'browser-bays', key: 'brief' } as const, {})
 const briefSent = atom({ plugin: 'browser-bays', key: 'briefSent' } as const, null)
 const retired = atom({ plugin: 'browser-bays', key: 'retired' } as const, [])
 const freeing = atom({ plugin: 'browser-bays', key: 'freeing' } as const, null)
+const down = atom({ plugin: 'browser-bays', key: 'down' } as const, null)
 
 const DEFAULT_BAYS: Bay[] = [
   { id: 'bay-1', name: 'red', color: '#E5484D', emoji: '🔴', headless: false },
@@ -127,9 +128,12 @@ async function refreshRows($: Dollar) {
   for (const bay of bays) {
     const pid = await holderPid($, bay)
     const state = mine?.id === bay.id ? 'mine' : pid ? 'taken' : 'free'
+    const isDown = mine?.id === bay.id ? (await serverState($, mine)).state !== 'up' : undefined
+    if (mine?.id === bay.id) await setDown($, isDown ? bay.id : null)
     list.push({
       ...bay,
       state,
+      isDown,
       brief: state === 'taken' ? await sharedBrief($, bay) : undefined,
       holderPid: pid,
       isChromeRunning: Boolean(await chromePid($, bay)),
@@ -145,17 +149,23 @@ async function showStatus($: Dollar) {
   $.ui.invalidate('ui.render')
 }
 
-async function take($: Dollar, bay: Bay): Promise<string | null> {
-  if (await holderPid($, bay)) return `bay ${bay.name} is held by another session`
-  // The launcher only claims a bay this mod asked for: a dial nobody asked for
-  // (a plugin reload) finds no fresh .want file and exits without claiming.
+// The launcher only claims a bay this mod asked for: a dial nobody asked for
+// (a plugin reload) finds no fresh .want file and exits without claiming.
+async function want($: Dollar, bay: Bay) {
   const run = `${await home($)}/run`
   await $.process.run(['mkdir', '-p', run])
   await $.fs.write(`${run}/${bay.id}.want`, String(Date.now()))
+}
+
+async function take($: Dollar, bay: Bay): Promise<string | null> {
+  if (await holderPid($, bay)) return `bay ${bay.name} is held by another session`
+  await want($, bay)
   const res = await $.mcp.connect(bay.id)
   if (!res.isConnected) return `bay ${bay.name}: ${res.message}`
   const old = await read($, assigned)
-  await update($, assigned, () => ({ ...bay, server: res.server }))
+  const h = await holderOf($, bay)
+  await update($, assigned, () => ({ ...bay, server: res.server, pid: h.isAlive && h.isServer ? h.pid : undefined }))
+  await setDown($, null)
   await update($, retired, list => list.filter(id => id !== bay.id))
   await update($, briefSent, () => null)
   if (old && old.id !== bay.id) await release($, old)
@@ -207,6 +217,86 @@ async function holderOf($: Dollar, bay: Bay): Promise<Holder> {
   const command = ps.stdout.trim()
   if (ps.exitCode !== 0 || !command) return { pid, isAlive: false, isServer: false, brief }
   return { pid, isAlive: true, isServer: isServerOf(command, bay, await profileOf($, bay)), brief }
+}
+
+async function setDown($: Dollar, id: string | null) {
+  if ((await read($, down)) === id) return
+  await update($, down, () => id)
+  $.ui.invalidate('ui.render')
+}
+
+// This session's bay server: up while the recorded PID lives and is still the
+// bay's server; taken when a live server there is another session's (it took
+// the bay after this session's server stopped); down otherwise.
+async function serverState($: Dollar, mine: Assigned): Promise<{ state: 'up' | 'down' | 'taken'; pid?: string }> {
+  const h = await holderOf($, mine)
+  if (!h.pid || !h.isAlive || !h.isServer) return { state: 'down', pid: h.pid }
+  if (mine.pid && h.pid !== mine.pid) return { state: 'taken', pid: h.pid }
+  // A reconnect through /mcp starts a new server: adopt its PID.
+  if (!mine.pid) await update($, assigned, a => (a && a.id === mine.id ? { ...a, pid: h.pid } : a))
+  return { state: 'up', pid: h.pid }
+}
+
+// Dials this session's bay again, the way take does. Null when its server runs.
+async function restart($: Dollar, mine: Assigned): Promise<string | null> {
+  await want($, mine)
+  let res: Awaited<ReturnType<Dollar['mcp']['connect']>>
+  try {
+    res = await $.mcp.connect(mine.id)
+  } catch (err) {
+    return failed('reconnecting', err).slice(`${PLUGIN}: `.length)
+  }
+  if (!res.isConnected) return res.message
+  const h = await holderOf($, mine)
+  if (!h.pid || !h.isAlive || !h.isServer) return 'the session still lists the old connection, and no server is running for the bay'
+  const server = res.server
+  await update($, assigned, a => (a && a.id === mine.id ? { ...a, server, pid: h.pid } : a))
+  await writeSharedBrief($)
+  $.ui.invalidate('tool.list')
+  return null
+}
+
+// Checks this session's bay server and restarts it when it stopped. `text`
+// says what happened when there is something to say.
+async function ensureUp($: Dollar, mine: Assigned): Promise<{ isUp: boolean; text?: string }> {
+  const s = await serverState($, mine)
+  if (s.state === 'up') {
+    await setDown($, null)
+    return { isUp: true }
+  }
+  if (s.state === 'taken') {
+    await setDown($, mine.id)
+    return {
+      isUp: false,
+      text: `Bay ${mine.name} is down here: its server stopped, and another session has taken the bay since (pid ${s.pid}). Take another bay with /bay <name> (see /bays).`,
+    }
+  }
+  const why = await restart($, mine)
+  if (!why) {
+    await setDown($, null)
+    await update($, note, () => null)
+    return { isUp: true, text: `Bay ${mine.name}'s server had stopped; restarted it.` }
+  }
+  await setDown($, mine.id)
+  return {
+    isUp: false,
+    text: `Bay ${mine.name} is down: its server stopped and restarting it failed (${why}). To recover, reconnect plugin:${PLUGIN}:${mine.id} in /mcp, or take another bay with /bay <name> (see /bays).`,
+  }
+}
+
+// Every minute: notices a bay server that stopped and restarts it once; a bay
+// already known down is only watched for coming back (a /mcp reconnect).
+async function healthTick($: Dollar) {
+  const mine = await read($, assigned)
+  if (!mine) return
+  if ((await read($, down)) === mine.id) {
+    if ((await serverState($, mine)).state !== 'up') return
+    await setDown($, null)
+    $.ui.toast(`Bay ${mine.name}'s server is running again.`)
+    return
+  }
+  const r = await ensureUp($, mine)
+  if (r.text) $.ui.toast(r.text)
 }
 
 function holderText(bay: Bay, h: Holder): string {
@@ -439,6 +529,13 @@ async function focus($: Dollar): Promise<string> {
   lastUse = await $.clock.now()
   const mine = await read($, assigned)
   if (!mine) return 'This session has no bay.'
+  const health = await ensureUp($, mine)
+  if (!health.isUp) return health.text ?? `Bay ${mine.name} is down.`
+  const shown = await bringForward($, (await read($, assigned)) ?? mine)
+  return health.text ? `${health.text} ${shown}` : shown
+}
+
+async function bringForward($: Dollar, mine: Assigned): Promise<string> {
   if (mine.headless) return `Bay ${mine.name} is headless: there is no window to show.`
   let pid = await chromePid($, mine)
   // On macOS closing the last window leaves Chrome running with no window.
@@ -479,18 +576,22 @@ async function focus($: Dollar): Promise<string> {
 
 
 async function infoText($: Dollar): Promise<string> {
+  const mine = await read($, assigned)
+  const health = mine ? await ensureUp($, mine) : undefined
   await refreshRows($)
   const bay = await effective($)
   const list = await read($, rows)
   const out = [
+    ...(health?.text ? [health.text] : []),
     bay
-      ? `This session: bay ${bay.name} (${driverOf(bay)}, ${bay.headless ? 'headless' : 'visible'}) · app: ${bay.app ?? '—'} · url: ${bay.url ?? '—'} · port: ${bay.port ?? '—'} · notes: ${bay.notes ?? '—'}`
+      ? `This session: bay ${bay.name}${health?.isUp === false ? ' (server down)' : ''} (${driverOf(bay)}, ${bay.headless ? 'headless' : 'visible'}) · app: ${bay.app ?? '—'} · url: ${bay.url ?? '—'} · port: ${bay.port ?? '—'} · notes: ${bay.notes ?? '—'}`
       : 'This session has no bay.',
     'All bays:',
   ]
   for (const r of list) {
     const b = r.state === 'mine' && bay ? bay : r.state === 'taken' ? r.brief ?? {} : r
-    out.push(`- ${r.name}: ${r.state === 'mine' ? 'this session' : r.state === 'taken' ? 'another session' : 'free'}${summary(b) ? ` · ${summary(b)}` : ''}`)
+    const who = r.state === 'mine' ? (r.isDown ? 'this session, server down' : 'this session') : r.state === 'taken' ? 'another session' : 'free'
+    out.push(`- ${r.name}: ${who}${summary(b) ? ` · ${summary(b)}` : ''}`)
   }
   const ports = list
     .filter(r => r.state === 'taken')
@@ -518,6 +619,14 @@ function safely($: Dollar, what: string, run: () => Promise<unknown>) {
   }
 }
 
+async function restartPressed($: Dollar) {
+  const mine = await read($, assigned)
+  if (!mine) return $.ui.toast('This session has no bay.')
+  const health = await ensureUp($, mine)
+  await refreshRows($)
+  $.ui.toast(health.text ?? `Bay ${mine.name}'s server is running.`)
+}
+
 async function openPane($: Dollar) {
   await refreshRows($)
   await $.ui.open({ id: PANE, title: 'Browser bays' })
@@ -530,11 +639,15 @@ async function bayCommand($: Dollar, args: string): Promise<{ text: string }> {
   const mine = await read($, assigned)
 
   if (!verb) {
+    if (!mine) return { text: 'This session has no bay. Take one with /bay <name> (see /bays).' }
+    const health = await ensureUp($, mine)
+    await showStatus($)
     const bay = await effective($)
     if (!bay) return { text: 'This session has no bay. Take one with /bay <name> (see /bays).' }
     return {
       text: [
-        `${bay.emoji} bay ${bay.name} · ${driverOf(bay)} · ${bay.headless ? 'headless' : 'visible'}`,
+        ...(health.text ? [health.text] : []),
+        `${bay.emoji} bay ${bay.name} · ${health.isUp ? '' : 'server down · '}${driverOf(bay)} · ${bay.headless ? 'headless' : 'visible'}`,
         `app: ${bay.app ?? '—'}`,
         `url: ${bay.url ?? '—'}`,
         `port: ${bay.port ?? '—'}`,
@@ -592,29 +705,64 @@ async function bayCommand($: Dollar, args: string): Promise<{ text: string }> {
   const { bays } = await config($)
   const bay = bays.find(b => b.name.toLowerCase() === verb.toLowerCase() || b.id === verb)
   if (!bay) return { text: `No bay "${verb}". Bays: ${bays.map(b => b.name).join(', ')}.` }
-  if (mine?.id === bay.id) return { text: `This session already holds bay ${bay.name}.` }
+  if (mine?.id === bay.id) {
+    const health = await ensureUp($, mine)
+    await showStatus($)
+    await refreshRows($)
+    if (!health.isUp) return { text: health.text ?? `Bay ${bay.name} is down.` }
+    return { text: health.text ? `${health.text} This session is on bay ${bay.name} ${bay.emoji}.` : `This session already holds bay ${bay.name}; its server is running.` }
+  }
   const why = await take($, bay)
   await showStatus($)
   await refreshRows($)
   return { text: why ?? `Now on bay ${bay.name} ${bay.emoji}${mine ? ` (bay ${mine.name} released)` : ''}.` }
 }
 
+const isOurs = (server: string) => server.startsWith(`plugin:${PLUGIN}:`)
+
+// This session's own bay, by the name /mcp lists or the manifest key.
+const isMine = (server: string, mine: Assigned | null) =>
+  Boolean(mine) && (server === mine?.server || server === `plugin:${PLUGIN}:${mine?.id}` || server === mine?.id)
+
+// Whether a connect from outside this plugin (the session start, /mcp) is
+// held: every bay but this session's own, and the servers config.json names.
+// A reconnect of the own bay goes through; the launcher needs a fresh .want to
+// claim it, and the new server's PID is adopted on the next check.
+export async function isHeld($: Dollar, server: string): Promise<boolean> {
+  const mine = await read($, assigned)
+  if (mine && isMine(server, mine)) {
+    const h = await holderOf($, mine)
+    if (!h.isAlive) {
+      await want($, mine)
+      await update($, assigned, a => (a && a.id === mine.id ? { ...a, pid: undefined } : a))
+    }
+    return false
+  }
+  const { holdServers } = await config($)
+  return isOurs(server) || holdServers.includes(server)
+}
+
 export const register: Register = on => {
-  const isOurs = (server: string) => server.startsWith(`plugin:${PLUGIN}:`)
+
+  const held = {
+    value: {
+      isConnected: false as const,
+      reason: 'disabled' as const,
+      message: `held by ${PLUGIN}: this session uses its assigned bay`,
+    },
+  }
 
   on('mcp.connect', async ($, e, next) => {
     if (next.origin.plugin === PLUGIN) return next(e)
-    const { holdServers } = await config($)
-    if (isOurs(e.server) || holdServers.includes(e.server)) {
-      return {
-        value: {
-          isConnected: false as const,
-          reason: 'disabled' as const,
-          message: `held by ${PLUGIN}: this session uses its assigned bay`,
-        },
-      }
+    return (await isHeld($, e.server)) ? held : next(e)
+  }).catch(async ($, e, next) => {
+    if (next.called || !isOurs(e.server)) return next(e)
+    try {
+      if (isMine(e.server, await read($, assigned))) return next(e)
+    } catch {
+      // Unknown assignment: hold, as for any other bay.
     }
-    return next(e)
+    return held
   })
 
   // A bay given back stays connected until the session ends; hide its tools.
@@ -657,7 +805,8 @@ export const register: Register = on => {
     const result = await next(e)
     lastUse = await $.clock.now()
     $.clock.every(60_000, () => {
-      void idleCheck($)
+      void idleCheck($).catch(() => undefined)
+      void healthTick($).catch(() => undefined)
     })
     if (!(await read($, assigned))) {
       const { autoAssign } = await config($)
@@ -688,12 +837,24 @@ export const register: Register = on => {
     return next({ ...e, context: [...(e.context ?? []), text] })
   })
 
+  // A failed call on this session's bay checks its server and restarts it if
+  // it stopped, telling the model and the person.
   on('tool.call', { tool: /^mcp__plugin_browser-bays_/ }, async ($, e, next) => {
     lastUse = await $.clock.now()
     const ran = await next(e)
     lastUse = await $.clock.now()
-    return ran
-  })
+    if (!('isError' in ran) || !ran.isError) return ran
+    try {
+      const mine = await read($, assigned)
+      if (!mine || !e.tool.startsWith(toolPrefix(mine.server))) return ran
+      const health = await ensureUp($, mine)
+      if (!health.text) return ran
+      $.ui.toast(health.text)
+      return { ...ran, context: [...(ran.context ?? []), health.text] }
+    } catch {
+      return ran
+    }
+  }).catch(($, e, next) => next(e))
 
   on('tool.run', { tool: 'mcp__browser-bays__bay_info' }, async $ => {
     const text = await infoText($)
@@ -740,11 +901,14 @@ export const register: Register = on => {
       )
     }
     const what = [bay.app, bay.url, bay.port ? `:${bay.port}` : undefined].filter(Boolean).join(' → ')
+    const isDown = (await read($, down)) === bay.id
     return (
       <Box>
-        <Text color={bay.color} bold>● bay {bay.name}</Text>
+        <Text color={bay.color} bold>{isDown ? '○' : '●'} bay {bay.name}</Text>
+        {isDown && <Text color="red"> · server down</Text>}
         <Text dimColor> · {driverOf(bay).replace(/-devtools$/, '')} · {bay.headless ? 'headless' : 'visible'}{what ? ` · ${what}` : ''} </Text>
-        {!bay.headless && <Button key="focus" label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />}
+        {isDown && <Button key="restart" label="Restart" onPress={safely($, 'Restart', () => restartPressed($))} />}
+        {!isDown && !bay.headless && <Button key="focus" label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />}
         <Button key="bays" label="Bays" onPress={safely($, 'Bays', () => openPane($))} />
       </Box>
     )
@@ -767,14 +931,17 @@ export const register: Register = on => {
                 <Text color={row.color} bold>● {row.name.padEnd(6)}</Text>
                 <Text dimColor={row.state !== 'mine'}>
                   {' '}
-                  {row.state === 'mine' ? 'this session' : row.state === 'taken' ? `held (pid ${row.holderPid})` : 'free'}
+                  {row.state === 'mine' ? (row.isDown ? 'this session · server down' : 'this session') : row.state === 'taken' ? `held (pid ${row.holderPid})` : 'free'}
                   {' · '}
                   {driverOf(row)}
                   {' · '}
                   {row.headless ? 'headless' : 'visible'}
                   {row.isChromeRunning ? ' · browser open' : ''}{' '}
                 </Text>
-                {row.state === 'mine' && !row.headless && (
+                {row.state === 'mine' && row.isDown && (
+                  <Button key={`restart-${row.id}`} label="Restart" onPress={safely($, 'Restart', () => restartPressed($))} />
+                )}
+                {row.state === 'mine' && !row.isDown && !row.headless && (
                   <Button key={`focus-${row.id}`} label="Focus" onPress={safely($, 'Focus', async () => { $.ui.toast(await focus($)) })} />
                 )}
                 {row.state === 'free' && (

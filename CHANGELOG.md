@@ -10,6 +10,7 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 - Every bay command, tool and button answers with what failed instead of going silent ("no hook answered") when something fails.
 - README: Permissions under auto mode.
 - `/bay free <name>` and a **Free** button per held bay in `/bays`: show who holds the bay and what for, then stop its browser server (only while the recorded PID is still that bay's server) and clear its claim and description, so another session can take it. Your own bay needs `--own`.
+- A bay whose server died mid-session no longer leaves the session stuck: `/bay`, `/bay <its name>`, `/bay focus`, `bay_info`, a failed browser call and a check every minute notice it and reconnect it ("Bay red's server had stopped; restarted it."). If that fails, the band, `/bays` and the pane show the bay as down, with a **Restart** button, and a `/mcp` reconnect of the session's own bay is no longer held.
 
 ## 0.1.0
 

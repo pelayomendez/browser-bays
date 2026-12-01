@@ -23,7 +23,11 @@ export type Driver = {
   process?: string
 }
 
-export type Assigned = Bay & { server: string }
+export type Assigned = Bay & {
+  server: string
+  /** The PID of the server this session started for the bay (its launcher records it). */
+  pid?: string
+}
 
 /** Per-session instructions; each field overrides the bay's own. */
 export type Brief = { app?: string; url?: string; port?: string; notes?: string }
@@ -35,6 +39,8 @@ export type BayRow = Bay & {
   state: 'mine' | 'taken' | 'free'
   holderPid?: string
   isChromeRunning: boolean
+  /** This session's own bay whose server has stopped. */
+  isDown?: boolean
   /** What the user settings say about this bay's tools under auto mode. */
   ruleState: RuleState
   /** What the holding session says it uses the bay for. */
@@ -52,6 +58,8 @@ declare module 'claude-code' {
       note: string | null
       /** The bay whose Free the pane is asking to confirm. */
       freeing: string | null
+      /** This session's bay whose server has stopped and did not restart. */
+      down: string | null
     }
   }
 }

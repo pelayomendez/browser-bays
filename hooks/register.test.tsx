@@ -1,6 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
+import { isHeld } from './register.js'
 
 const BAND = {
   plugin: 'browser-bays',
@@ -351,4 +352,172 @@ test('a helper that throws gets an answer naming what failed, not silence', asyn
   expect((await $.command.run({ command: 'bay', args: 'allow' } as never)).text).toContain('browser-bays: /bay allow failed')
   const info = await $.tool.call({ tool: 'mcp__browser-bays__bay_info' } as never)
   expect(JSON.stringify(info)).toContain('browser-bays: bay_info failed')
+})
+
+// This session holds red (bay-1); the server its launcher recorded (pid 84407)
+// has died. A reconnect starts a new launcher, recorded as pid 500.
+const RED = { id: 'bay-1', name: 'red', color: '#E5484D', emoji: '🔴', headless: false, server: 'plugin:browser-bays:bay-1', pid: '84407' }
+
+function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
+  const run = '/home/t/.browser-bays/run'
+  const files = new Map<string, string>([[`${run}/bay-1.pid`, '84407']])
+  const alive = new Map<string, string>()
+  const signals: string[][] = []
+  const dials: { server: string; origin: string; hadWant: boolean }[] = []
+  const toasts: string[] = []
+  const ok = (stdout = '', exitCode = 0) => ({ value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    const argv = e.argv
+    if (argv[0] === 'printenv') return ok(argv[1] === 'HOME' ? '/home/t\n' : '')
+    if (argv[0] === 'kill' && argv[1] === '-0') return ok('', alive.has(argv[2] ?? '') ? 0 : 1)
+    if (argv[0] === 'kill') {
+      signals.push([...argv])
+      return ok()
+    }
+    if (argv[0] === 'ps' && argv.includes('-p')) {
+      const command = alive.get(argv.at(-1) ?? '')
+      return command ? ok(`${command}\n`) : ok('', 1)
+    }
+    return ok()
+  })
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  // Beneath the plugin's hook: the engine's dial, as the launcher would claim.
+  on('mcp.connect', (_, e, next) => {
+    const hadWant = files.has(`${run}/bay-1.want`)
+    dials.push({ server: e.server, origin: next.origin.plugin, hadWant })
+    if (opts.connect === 'fail' || !hadWant) return { value: { isConnected: false, reason: 'failed', message: 'Connection closed' } } as never
+    files.delete(`${run}/bay-1.want`)
+    files.set(`${run}/bay-1.pid`, '500')
+    alive.set('500', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1 --chromeArg=--window-name=red')
+    return { value: { isConnected: true, server: 'plugin:browser-bays:bay-1' } } as never
+  })
+  on('settings.read', () => ({ value: { permissions: { allow: [] } } }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', (_, e) => {
+    toasts.push(String((e as { text?: string }).text ?? ''))
+    return { value: undefined } as never
+  })
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.invalidate', () => ({ value: undefined }) as never)
+  return { files, alive, signals, dials, toasts, run }
+}
+
+// Red is this session's: `assigned` starts as RED and follows the plugin's writes.
+const holdRed = (on: TestOn) => {
+  let stored: unknown = { shape: 'assigned-1', value: RED }
+  let version = 1
+  on('state.get', (_, e, next) => (e.key === 'assigned' ? ({ value: { value: stored, version } } as never) : next(e)))
+  on('state.set', (_, e, next) => {
+    if (e.key !== 'assigned') return next(e)
+    stored = (e as { value: unknown }).value
+    version += 1
+    return { value: { isSet: true, version } } as never
+  })
+}
+
+// The test engine has no mcp noun and a test hook may not dial, so the gate
+// /mcp's reconnect meets is checked directly, on a $ holding red.
+function gate$(alive: boolean) {
+  let stored: unknown = { shape: 'assigned-1', value: RED }
+  let version = 1
+  const writes = new Map<string, string>()
+  const $ = {
+    state: {
+      get: async (e: { key: string }) => (e.key === 'assigned' ? { value: stored, version } : { value: undefined, version: 0 }),
+      set: async (e: { key: string; value: unknown }) => {
+        if (e.key === 'assigned') stored = e.value
+        version += 1
+        return { isSet: true, version }
+      },
+    },
+    process: {
+      run: async (argv: string[]) => {
+        const out = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode })
+        if (argv[0] === 'printenv') return out(argv[1] === 'HOME' ? '/home/t\n' : '')
+        if (argv[0] === 'ps') return alive ? out('npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1\n') : out('', 1)
+        return out()
+      },
+    },
+    fs: {
+      read: async (path: string) => {
+        if (path.endsWith('/run/bay-1.pid')) return '84407'
+        throw new Error(`ENOENT ${path}`)
+      },
+      write: async (path: string, text: string) => {
+        writes.set(path, text)
+      },
+    },
+  }
+    return { $: $ as never, writes }
+}
+
+test("a /mcp reconnect of this session's own bay is not held, and leaves a fresh claim", async () => {
+  const g = gate$(false)
+  expect(await isHeld(g.$, 'plugin:browser-bays:bay-1')).toBe(false)
+  expect(g.writes.has('/home/t/.browser-bays/run/bay-1.want')).toBe(true)
+})
+
+test('other bays stay held while this session holds red', async () => {
+  const g = gate$(true)
+  expect(await isHeld(g.$, 'plugin:browser-bays:bay-2')).toBe(true)
+  expect(await isHeld(g.$, 'plugin:browser-bays:bay-1')).toBe(false)
+  // Its server still runs: no new claim is left for a second launcher.
+  expect(g.writes.size).toBe(0)
+})
+
+test('/bay red with a dead recorded server reconnects it and says so', async ($, on) => {
+  const w = deadRed(on)
+  holdRed(on)
+  const text = (await slash($, 'bay', 'red')).text ?? ''
+  expect(text).toContain("Bay red's server had stopped; restarted it.")
+  expect(text).toContain('This session is on bay red')
+  expect(w.dials.map(d => d.origin)).toEqual(['browser-bays'])
+  expect(w.signals).toEqual([])
+  // Healthy now: the new server is the session's own.
+  expect((await slash($, 'bay', 'red')).text).toContain('its server is running')
+  expect(w.dials.length).toBe(1)
+})
+
+test('/bay red whose restart fails reports the bay down and how to recover', async ($, on) => {
+  const w = deadRed(on, { connect: 'fail' })
+  holdRed(on)
+  const text = (await slash($, 'bay', 'red')).text ?? ''
+  expect(text).toContain('Bay red is down')
+  expect(text).toContain('Connection closed')
+  expect(text).toContain('/mcp')
+  expect(text).not.toContain('Now on')
+  expect(text).not.toContain('This session is on')
+  expect(w.signals).toEqual([])
+})
+
+test('bay_info and the band show a dead bay that will not restart as down', async ($, on) => {
+  deadRed(on, { connect: 'fail' })
+  holdRed(on)
+  const info = JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never))
+  expect(info).toContain('red: this session, server down')
+  expect(info).toContain('Bay red is down')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /server down/ }))?.text).toContain('server down')
+  expect(await ui.find({ type: 'Button', key: 'restart' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'focus' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a bay another session took after this server died is not dialed again', async ($, on) => {
+  const w = deadRed(on)
+  w.files.set(`${w.run}/bay-1.pid`, '700')
+  w.alive.set('700', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1')
+  holdRed(on)
+  const text = (await slash($, 'bay', 'red')).text ?? ''
+  expect(text).toContain('another session has taken the bay')
+  expect(w.dials).toEqual([])
 })
