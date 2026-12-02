@@ -392,13 +392,15 @@ function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
   // Beneath the plugin's hook: the engine's dial, as the launcher would claim.
   on('mcp.connect', (_, e, next) => {
-    const hadWant = files.has(`${run}/bay-1.want`)
+    const id = e.server.split(':').at(-1) ?? e.server
+    const hadWant = files.has(`${run}/${id}.want`)
     dials.push({ server: e.server, origin: next.origin.plugin, hadWant })
     if (opts.connect === 'fail' || !hadWant) return { value: { isConnected: false, reason: 'failed', message: 'Connection closed' } } as never
-    files.delete(`${run}/bay-1.want`)
-    files.set(`${run}/bay-1.pid`, '500')
-    alive.set('500', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1 --chromeArg=--window-name=red')
-    return { value: { isConnected: true, server: 'plugin:browser-bays:bay-1' } } as never
+    const pid = String(500 + Number(id.split('-').at(-1)) - 1)
+    files.delete(`${run}/${id}.want`)
+    files.set(`${run}/${id}.pid`, pid)
+    alive.set(pid, `npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/${id} --chromeArg=--window-name=${id}`)
+    return { value: { isConnected: true, server: `plugin:browser-bays:${id}` } } as never
   })
   on('settings.read', () => ({ value: { permissions: { allow: [] } } }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
@@ -518,6 +520,46 @@ test('a bay another session took after this server died is not dialed again', as
   w.alive.set('700', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1')
   holdRed(on)
   const text = (await slash($, 'bay', 'red')).text ?? ''
-  expect(text).toContain('another session has taken the bay')
+  expect(text).toContain('Another session took bay red')
+  expect(w.dials.map(d => d.server)).not.toContain('bay-1')
+})
+
+// Red's server died and another session took red meanwhile (pid 700).
+function redTaken(on: TestOn) {
+  const w = deadRed(on)
+  w.files.set(`${w.run}/bay-1.pid`, '700')
+  w.alive.set('700', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-1')
+  holdRed(on)
+  return w
+}
+
+test('a session whose bay was taken while its server was down moves to the first free bay', async ($, on) => {
+  const w = redTaken(on)
+  const text = (await slash($, 'bay', 'red')).text ?? ''
+  expect(text).toContain('Another session took bay red')
+  expect(text).toContain('moved to bay blue')
+  expect(w.dials.map(d => d.server)).toEqual(['bay-2'])
+  // The other session's server is left alone.
+  expect(w.signals).toEqual([])
+  const info = JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never))
+  expect(info).toContain('blue: this session')
+  expect(info).not.toContain('red: this session')
+})
+
+test('a session whose bay was taken while every other bay is held says it has no bay', async ($, on) => {
+  const w = redTaken(on)
+  for (const [i, pid] of [[2, '702'], [3, '703'], [4, '704']] as const) {
+    w.files.set(`${w.run}/bay-${i}.pid`, pid)
+    w.alive.set(pid, `npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-${i}`)
+  }
+  const info = JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never))
+  expect(info).toContain('Another session took bay red')
+  expect(info).toContain('every bay is held')
+  expect(info).not.toContain('red: this session')
+  expect(info).not.toContain('server down')
   expect(w.dials).toEqual([])
+  expect(w.signals).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /no browser bay/ }))?.text).toContain('no browser bay')
+  await ui.unmount()
 })
