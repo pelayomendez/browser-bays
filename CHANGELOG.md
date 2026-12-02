@@ -4,7 +4,7 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 
 ## Unreleased
 
-- `ego-lite` driver: a bay can run ego lite (a Chromium browser for agents) under chrome-devtools-mcp, with the bay's colour, window name and own profile (`/bay driver ego-lite`).
+- `ego-lite` driver: a bay can run ego lite (a Chromium browser for agents) under chrome-devtools-mcp, with the bay's window name and own profile (`/bay driver ego-lite`).
 - A driver can name a path it `requires`; a bay whose browser is not installed fails at once with a message naming it.
 - `/bays` prints the bays as text as well as opening the pane, so it answers where no pane can show (`claude -p`).
 - `/bay allow` and an **Allow** button per bay in `/bays`: shows the allow rule auto mode needs for agents to click and type in a bay, for you to add with `/permissions`. The plugin never writes settings.

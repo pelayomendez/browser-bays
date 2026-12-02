@@ -136,7 +136,7 @@ A bay's `driver` picks the MCP server that runs its browser. Add your own under 
 
 ### ego lite
 
-`ego-lite` runs ego lite (Citro Labs), a Chromium browser built for agents, under chrome-devtools-mcp: same tools as a Chrome bay, the bay's colour and window name, its own profile (`profiles/<bay>-ego-lite`, so log in once per bay). It expects the app at `/Applications/ego lite.app` and starts each profile with `--skip-onboarding`; without it a new profile opens ego's welcome screen with no page and chrome-devtools-mcp times out. Switch a bay with `/bay driver ego-lite`, or set `"driver": "ego-lite"` on it in `config.json`.
+`ego-lite` runs ego lite (Citro Labs), a Chromium browser built for agents, under chrome-devtools-mcp: same tools as a Chrome bay, the bay's window name, its own profile (`profiles/<bay>-ego-lite`, so log in once per bay). It expects the app at `/Applications/ego lite.app` and starts each profile with `--skip-onboarding`; without it a new profile opens ego's welcome screen with no page and chrome-devtools-mcp times out. Switch a bay with `/bay driver ego-lite`, or set `"driver": "ego-lite"` on it in `config.json`.
 
 The bay does not use ego's own `ego-browser` CLI or task spaces, and never the ego profile you browse with: the bay's profile is its own.
 

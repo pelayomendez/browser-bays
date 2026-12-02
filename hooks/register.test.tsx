@@ -522,16 +522,18 @@ test('a bay another session took after this server died is not dialed again', as
   expect(w.dials).toEqual([])
 })
 
-test('an ego lite bay is recognised by its own profile, so /bay free stops its server', async ($, on) => {
-  const { files, signals } = world(on, {
-    command:
-      'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-3-ego-lite --executablePath /Applications/ego lite.app/Contents/MacOS/ego lite --chromeArg=--skip-onboarding',
-  })
-  files.set(
-    '/home/t/.browser-bays/config.json',
-    JSON.stringify({ bays: [{ id: 'bay-3', name: 'green', color: '#30A46C', emoji: '🟢', headless: false, driver: 'ego-lite' }] }),
+test('/bay driver ego-lite is accepted without any driver in config.json', async ($, on) => {
+  world(on)
+  on('state.get', (_, e, next) =>
+    e.key === 'assigned'
+      ? ({
+          value: {
+            value: { shape: 'assigned-1', value: { id: 'bay-2', name: 'blue', color: '#0090FF', emoji: '🔵', headless: false, server: 'plugin:browser-bays:bay-2' } },
+            version: 1,
+          },
+        } as never)
+      : next(e),
   )
-  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
-  expect(done).toContain('Bay green freed')
-  expect(signals).toEqual([['kill', '-TERM', '300']])
+  expect((await slash($, 'bay', 'driver')).text).toContain('ego-lite (ego lite (chrome-devtools-mcp))')
+  expect((await slash($, 'bay', 'driver ego-lite')).text).not.toContain('No driver')
 })
