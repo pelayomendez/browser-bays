@@ -265,11 +265,17 @@ async function ensureUp($: Dollar, mine: Assigned): Promise<{ isUp: boolean; tex
     return { isUp: true }
   }
   if (s.state === 'taken') {
-    await setDown($, mine.id)
-    return {
-      isUp: false,
-      text: `Bay ${mine.name} is down here: its server stopped, and another session has taken the bay since (pid ${s.pid}). Take another bay with /bay <name> (see /bays).`,
-    }
+    // The bay is no longer this session's: hide its tools without touching the
+    // other session's server, and move to the first free bay if there is one.
+    await update($, retired, list => (list.includes(mine.id) ? list : [...list, mine.id]))
+    await update($, assigned, () => null)
+    await setDown($, null)
+    $.ui.invalidate('tool.list')
+    const lost = `Another session took bay ${mine.name} (pid ${s.pid}) while this session's server was stopped`
+    const why = await assignFirstFree($)
+    const now = await read($, assigned)
+    if (!why && now) return { isUp: true, text: `${lost}; moved to bay ${now.name}.` }
+    return { isUp: false, text: `${lost}, and every bay is held by another session: this session has no bay. /bays shows who holds each.` }
   }
   const why = await restart($, mine)
   if (!why) {
