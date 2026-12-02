@@ -37,7 +37,7 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 - **Coloured.** Chrome bays get a toolbar in the bay's colour, and the window title carries its name.
 - **Described.** Agents record the app, URL, dev-server port and notes with the `bay_describe` tool and check the ports other sessions took with `bay_info`. The bay's description reaches the model with your next message whenever it changes.
 - **Light.** An idle bay's browser closes after ten minutes without a browser call and reopens, still logged in, on the next one.
-- **Any driver.** Chrome (chrome-devtools-mcp) by default, Firefox (firefox-devtools-mcp) built in, or any MCP server you add.
+- **Any driver.** Chrome (chrome-devtools-mcp) by default; ego lite (Citro Labs) and Firefox (firefox-devtools-mcp) built in; or any MCP server you add.
 
 ## Install
 
@@ -132,7 +132,13 @@ A bay's `driver` picks the MCP server that runs its browser. Add your own under 
 }
 ```
 
-`{profile}`, `{name}`, `{emoji}` and `{color}` are filled in per bay; `process` identifies the browser's main process for Focus and the idle close. Each driver has its own tool names, so the model reads the bay's tools as they are.
+`{profile}`, `{name}`, `{emoji}` and `{color}` are filled in per bay; `process` identifies the browser's main process for Focus and the idle close; `requires` names a path that must exist (the browser app), so a missing browser fails with a clear message instead of a timeout. Each driver has its own tool names, so the model reads the bay's tools as they are.
+
+### ego lite
+
+`ego-lite` runs ego lite (Citro Labs), a Chromium browser built for agents, under chrome-devtools-mcp: same tools as a Chrome bay, the bay's colour and window name, its own profile (`profiles/<bay>-ego-lite`, so log in once per bay). It expects the app at `/Applications/ego lite.app` and starts each profile with `--skip-onboarding`; without it a new profile opens ego's welcome screen with no page and chrome-devtools-mcp times out. Switch a bay with `/bay driver ego-lite`, or set `"driver": "ego-lite"` on it in `config.json`.
+
+The bay does not use ego's own `ego-browser` CLI or task spaces, and never the ego profile you browse with: the bay's profile is its own.
 
 ## How it works
 

@@ -4,8 +4,9 @@
 //
 // A driver is a template: `command` and `args`, where {profile}, {name},
 // {emoji} and {color} are filled in, `headlessArgs` added when the bay is
-// headless, `theme` naming how the colour is applied ("chrome" or none), and
-// `process` the text that identifies the browser's main process (for Focus).
+// headless, `theme` naming how the colour is applied ("chrome" or none),
+// `process` the text that identifies the browser's main process (for Focus),
+// and `requires` a path that must exist (the browser app) before it starts.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,6 +19,22 @@ export const DEFAULT_DRIVERS = {
     headlessArgs: ['--headless'],
     theme: 'chrome',
     process: '--user-data-dir={profile}',
+  },
+  // ego lite (Citro Labs), a Chromium browser built for agents, driven through
+  // chrome-devtools-mcp. --skip-onboarding: a new profile otherwise opens its
+  // welcome screen with no page, and chrome-devtools-mcp times out.
+  'ego-lite': {
+    label: 'ego lite (chrome-devtools-mcp)',
+    command: 'npx',
+    args: [
+      '-y', 'chrome-devtools-mcp@latest', '--userDataDir', '{profile}',
+      '--executablePath', '/Applications/ego lite.app/Contents/MacOS/ego lite',
+      '--chromeArg=--window-name={emoji} {name}', '--chromeArg=--skip-onboarding',
+    ],
+    headlessArgs: ['--headless'],
+    theme: 'chrome',
+    process: '--user-data-dir={profile}',
+    requires: '/Applications/ego lite.app',
   },
   'firefox-devtools': {
     label: 'Firefox (firefox-devtools-mcp)',
@@ -75,6 +92,11 @@ const fill = s =>
     .replaceAll('{name}', bay.name ?? bay.id)
     .replaceAll('{emoji}', bay.emoji ?? '')
     .replaceAll('{color}', bay.color ?? '')
+
+if (driver.requires && !existsSync(fill(driver.requires))) {
+  console.error(`browser-bays: bay ${bay.name} runs ${driverName}, which needs ${fill(driver.requires)}; install it or pick another driver (/bay driver)`)
+  process.exit(69)
+}
 
 function running() {
   try {

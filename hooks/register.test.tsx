@@ -521,3 +521,17 @@ test('a bay another session took after this server died is not dialed again', as
   expect(text).toContain('another session has taken the bay')
   expect(w.dials).toEqual([])
 })
+
+test('an ego lite bay is recognised by its own profile, so /bay free stops its server', async ($, on) => {
+  const { files, signals } = world(on, {
+    command:
+      'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-3-ego-lite --executablePath /Applications/ego lite.app/Contents/MacOS/ego lite --chromeArg=--skip-onboarding',
+  })
+  files.set(
+    '/home/t/.browser-bays/config.json',
+    JSON.stringify({ bays: [{ id: 'bay-3', name: 'green', color: '#30A46C', emoji: '🟢', headless: false, driver: 'ego-lite' }] }),
+  )
+  const done = (await slash($, 'bay', 'free green --yes')).text ?? ''
+  expect(done).toContain('Bay green freed')
+  expect(signals).toEqual([['kill', '-TERM', '300']])
+})

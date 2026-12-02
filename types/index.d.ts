@@ -21,6 +21,8 @@ export type Driver = {
   theme?: string | null
   /** Text identifying the browser's main process; {profile} is filled in. */
   process?: string
+  /** A path that must exist before the driver starts (the browser app it runs). */
+  requires?: string
 }
 
 export type Assigned = Bay & {

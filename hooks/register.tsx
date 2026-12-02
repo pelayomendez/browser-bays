@@ -31,6 +31,7 @@ const DEFAULT_BAYS: Bay[] = [
 // Mirrors bin/prepare.mjs, which launches the driver.
 const DEFAULT_DRIVERS: Record<string, Driver> = {
   'chrome-devtools': { label: 'Chrome (chrome-devtools-mcp)', command: 'npx', process: '--user-data-dir={profile}' },
+  'ego-lite': { label: 'ego lite (chrome-devtools-mcp)', command: 'npx', process: '--user-data-dir={profile}' },
   'firefox-devtools': { label: 'Firefox (firefox-devtools-mcp)', command: 'npx', process: '{profile}' },
 }
 
