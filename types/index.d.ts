@@ -20,7 +20,11 @@ export type Driver = {
   headlessArgs?: string[]
   theme?: string | null
   /** Text identifying the browser's main process; {profile} is filled in. */
-  process?: string
+  process?: string | null
+  /** A path that must exist before the driver starts (the browser app it runs). */
+  requires?: string
+  /** The browser is shared by every bay (ego lite agent spaces): never closed when idle or found by profile. */
+  shared?: boolean
 }
 
 export type Assigned = Bay & {

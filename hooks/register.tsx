@@ -28,9 +28,10 @@ const DEFAULT_BAYS: Bay[] = [
   { id: 'bay-4', name: 'amber', color: '#FFB224', emoji: '🟠', headless: false },
 ]
 
-// Mirrors bin/prepare.mjs, which launches the driver.
+// Mirrors server/prepare.mjs, which launches the driver.
 const DEFAULT_DRIVERS: Record<string, Driver> = {
   'chrome-devtools': { label: 'Chrome (chrome-devtools-mcp)', command: 'npx', process: '--user-data-dir={profile}' },
+  'ego-lite': { label: 'ego lite (agent spaces)', command: 'node', shared: true },
   'firefox-devtools': { label: 'Firefox (firefox-devtools-mcp)', command: 'npx', process: '{profile}' },
 }
 
@@ -78,7 +79,7 @@ async function config($: Dollar): Promise<Config> {
       bays: Array.isArray(parsed.bays) && parsed.bays.length ? parsed.bays : DEFAULT_BAYS,
       holdServers: Array.isArray(parsed.holdServers) ? parsed.holdServers : [],
       autoAssign: parsed.autoAssign !== false,
-      drivers: { ...DEFAULT_DRIVERS, ...(parsed.drivers ?? {}) },
+      drivers: withoutStaleEgo({ ...DEFAULT_DRIVERS, ...(parsed.drivers ?? {}) }),
       idleMinutes: typeof parsed.idleMinutes === 'number' ? parsed.idleMinutes : 10,
     }
   } catch {
@@ -102,6 +103,22 @@ function driverOf(bay: Bay): string {
   return bay.driver ?? 'chrome-devtools'
 }
 
+// An ego-lite driver written by an earlier version (ego under
+// chrome-devtools-mcp) gives way to the agent-space one; server/prepare.mjs too.
+function withoutStaleEgo(drivers: Record<string, Driver>): Record<string, Driver> {
+  const ego = drivers['ego-lite']
+  if (ego && !ego.shared && String(ego.args ?? '').includes('chrome-devtools-mcp')) {
+    const fresh = DEFAULT_DRIVERS['ego-lite']
+    if (fresh) return { ...drivers, 'ego-lite': fresh }
+  }
+  return drivers
+}
+
+function isShared(drivers: Record<string, Driver>, bay: Bay): boolean {
+  if (driverOf(bay) === 'ego-lite') return true
+  return Boolean(drivers[driverOf(bay)]?.shared)
+}
+
 async function profileOf($: Dollar, bay: Bay): Promise<string> {
   const d = driverOf(bay)
   return d === 'chrome-devtools' ? `${await home($)}/profiles/${bay.id}` : `${await home($)}/profiles/${bay.id}-${d}`
@@ -111,6 +128,8 @@ async function profileOf($: Dollar, bay: Bay): Promise<string> {
 // driver's own server process is left out).
 async function chromePid($: Dollar, bay: Bay): Promise<string | undefined> {
   const { drivers } = await config($)
+  // A shared browser (ego lite) is not the bay's: never closed or raised by PID.
+  if (isShared(drivers, bay)) return undefined
   const profile = await profileOf($, bay)
   const needle = (drivers[driverOf(bay)]?.process ?? '{profile}').replaceAll('{profile}', profile)
   const { stdout } = await $.process.run(['ps', '-axo', 'pid=,command='])
@@ -543,6 +562,14 @@ async function focus($: Dollar): Promise<string> {
 
 async function bringForward($: Dollar, mine: Assigned): Promise<string> {
   if (mine.headless) return `Bay ${mine.name} is headless: there is no window to show.`
+  if (isShared((await config($)).drivers, mine)) {
+    try {
+      await $.mcp.call(mine.server, 'focus')
+      return `Bay ${mine.name} brought to the front.`
+    } catch {
+      return `Could not bring bay ${mine.name} to the front.`
+    }
+  }
   let pid = await chromePid($, mine)
   // On macOS closing the last window leaves Chrome running with no window.
   const windows = pid

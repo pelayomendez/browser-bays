@@ -208,13 +208,22 @@
     <tr><td>Persistent</td><td>Each bay keeps its own browser profile, so logins survive across sessions.</td></tr>
     <tr><td>Described</td><td>Agents record the app, URL, port and notes with <code>bay_describe</code>, and check the ports others took with <code>bay_info</code>.</td></tr>
     <tr><td>Light</td><td>An idle bay's browser closes after ten minutes and reopens on the next browser call.</td></tr>
-    <tr><td>Any driver</td><td>Chrome by default, Firefox built in, or any MCP server you add to the config.</td></tr>
+    <tr><td>Any browser</td><td>Chrome by default; ego lite agent spaces and Firefox built in; or any MCP server you add to the config.</td></tr>
+  </table>
+
+  <h2 id="browsers">Browser support</h2>
+  <p>A bay's driver picks its browser. Switch with <code>/bay driver &lt;name&gt;</code>; it applies from the bay's next start.</p>
+  <table>
+    <tr><td class="red">Chrome</td><td>The default. Each bay is its own Chrome window and profile, with the toolbar in the bay's colour.</td></tr>
+    <tr><td class="green">ego lite agent spaces</td><td>Each bay is an agent space in <a href="https://lite.ego.app/">ego lite</a>, named after it. All bays share one ego window and sit in its bottom bar. ego shows the agent's cursor and a label on every click, and the agent can hand a space to you for a login or 2FA, then take it back. One browser for every bay, so the lightest on memory.</td></tr>
+    <tr><td>Firefox</td><td>Each bay is its own Firefox with its own profile.</td></tr>
+    <tr><td>Your own</td><td>Any browser MCP server, added under <code>drivers</code> in the config.</td></tr>
   </table>
 
   <h2 id="install">Install</h2>
 <pre>/plugin marketplace add pelayomendez/browser-bays
 /plugin install browser-bays@pelayomendez-browser-bays</pre>
-  <p>Requires Claude Code 2.1.330 or newer, Node.js and Chrome. Settings, drivers and commands in the <a href="https://github.com/pelayomendez/browser-bays#readme">README</a>.</p>
+  <p>Requires Claude Code 2.1.330 or newer, Node.js and the bays' browser: Chrome, ego lite or Firefox. Settings, drivers and commands in the <a href="https://github.com/pelayomendez/browser-bays#readme">README</a>.</p>
 
   <footer>MIT · by <a href="https://github.com/pelayomendez">Pelayo Méndez</a></footer>
 </main>

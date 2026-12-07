@@ -563,3 +563,19 @@ test('a session whose bay was taken while every other bay is held says it has no
   expect((await ui.find({ type: 'Text', text: /no browser bay/ }))?.text).toContain('no browser bay')
   await ui.unmount()
 })
+
+test('/bay driver ego-lite is accepted without any driver in config.json', async ($, on) => {
+  world(on)
+  on('state.get', (_, e, next) =>
+    e.key === 'assigned'
+      ? ({
+          value: {
+            value: { shape: 'assigned-1', value: { id: 'bay-2', name: 'blue', color: '#0090FF', emoji: '🔵', headless: false, server: 'plugin:browser-bays:bay-2' } },
+            version: 1,
+          },
+        } as never)
+      : next(e),
+  )
+  expect((await slash($, 'bay', 'driver')).text).toContain('ego-lite (ego lite (agent spaces))')
+  expect((await slash($, 'bay', 'driver ego-lite')).text).not.toContain('No driver')
+})

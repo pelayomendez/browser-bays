@@ -23,25 +23,25 @@
   "types": "./types/index.d.ts",
   "mcpServers": {
     "bay-1": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/bay-server",
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
       "args": [
         "bay-1"
       ]
     },
     "bay-2": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/bay-server",
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
       "args": [
         "bay-2"
       ]
     },
     "bay-3": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/bay-server",
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
       "args": [
         "bay-3"
       ]
     },
     "bay-4": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/bay-server",
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
       "args": [
         "bay-4"
       ]

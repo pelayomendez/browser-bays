@@ -4,11 +4,15 @@
 //
 // A driver is a template: `command` and `args`, where {profile}, {name},
 // {emoji} and {color} are filled in, `headlessArgs` added when the bay is
-// headless, `theme` naming how the colour is applied ("chrome" or none), and
-// `process` the text that identifies the browser's main process (for Focus).
+// headless, `theme` naming how the colour is applied ("chrome" or none),
+// `process` the text that identifies the browser's main process (for Focus),
+// `requires` a path that must exist (the browser app) before it starts, and
+// `shared` when the browser is shared by every bay (ego lite agent spaces).
+// {dir} is this folder and {id} the bay's id.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_DRIVERS = {
   'chrome-devtools': {
@@ -18,6 +22,21 @@ export const DEFAULT_DRIVERS = {
     headlessArgs: ['--headless'],
     theme: 'chrome',
     process: '--user-data-dir={profile}',
+  },
+  // ego lite (Citro Labs), a Chromium browser built for agents. The bay is an
+  // ego agent space named after it, inside the one ego lite that runs ego's
+  // agent service (only one can, per Mac), so ego shows the agent's cursor,
+  // action labels and hand-off. `shared`: the browser is not the bay's own, so
+  // browser-bays never closes it when idle or looks for it by profile.
+  'ego-lite': {
+    label: 'ego lite (agent spaces)',
+    command: 'node',
+    args: ['{dir}/ego-bay-mcp.mjs', '--bay', '{id}', '--space', '{emoji} bay {name}', '--profile', '{profile}'],
+    headlessArgs: [],
+    theme: null,
+    process: null,
+    shared: true,
+    requires: '/Applications/ego lite.app',
   },
   'firefox-devtools': {
     label: 'Firefox (firefox-devtools-mcp)',
@@ -49,6 +68,11 @@ if (!existsSync(configPath)) {
 }
 const raw = JSON.parse(readFileSync(configPath, 'utf8'))
 const drivers = { ...DEFAULT_DRIVERS, ...(raw.drivers ?? {}) }
+// config.json written by an older version may carry the old ego-lite driver
+// (ego under chrome-devtools-mcp, which never reaches ego's agent features).
+if (raw.drivers?.['ego-lite'] && !raw.drivers['ego-lite'].shared && String(raw.drivers['ego-lite'].args ?? '').includes('chrome-devtools-mcp')) {
+  drivers['ego-lite'] = DEFAULT_DRIVERS['ego-lite']
+}
 const bays = Array.isArray(raw.bays) && raw.bays.length ? raw.bays : DEFAULT_CONFIG.bays
 const bay = bays.find(b => b.id === bayId) ?? DEFAULT_CONFIG.bays.find(b => b.id === bayId)
 if (!bay) {
@@ -72,9 +96,16 @@ mkdirSync(profile, { recursive: true })
 const fill = s =>
   String(s)
     .replaceAll('{profile}', profile)
+    .replaceAll('{dir}', dirname(fileURLToPath(import.meta.url)))
+    .replaceAll('{id}', bay.id)
     .replaceAll('{name}', bay.name ?? bay.id)
     .replaceAll('{emoji}', bay.emoji ?? '')
     .replaceAll('{color}', bay.color ?? '')
+
+if (driver.requires && !existsSync(fill(driver.requires))) {
+  console.error(`browser-bays: bay ${bay.name} runs ${driverName}, which needs ${fill(driver.requires)}; install it or pick another driver (/bay driver)`)
+  process.exit(69)
+}
 
 function running() {
   try {
