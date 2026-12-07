@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>browser-bays · a Claude Code plugin</title>
-  <meta name="description" content="One coloured, persistent controlled browser per Claude Code session: assigned automatically, logged in once, named and described so parallel agents never share or fight over a browser.">
+  <meta name="description" content="Give every Claude Code session its own coloured, signed-in browser, so agents test your app side by side without fighting over tabs, logins or ports.">
   <link rel="icon" href="icon.png">
   <meta property="og:title" content="browser-bays">
-  <meta property="og:description" content="One coloured, persistent browser per Claude Code session.">
+  <meta property="og:description" content="A browser of its own for every Claude Code session.">
   <meta property="og:url" content="https://pelayomendez.github.io/browser-bays/">
   <meta property="og:image" content="https://pelayomendez.github.io/browser-bays/og.png">
   <meta property="og:image:width" content="1200">
@@ -184,46 +184,52 @@
   <header>
     <img src="sticker.png" alt="browser-bays mascot">
     <h1>browser-bays</h1>
-    <p class="tag">A Claude Code plugin that parks each session in its own coloured, persistent browser bay, so parallel agents test in parallel without sharing a browser, a login or a port.</p>
+    <p class="tag">Give every Claude Code session its own browser. Run agents side by side on your app, with no stolen tabs, lost logins or port clashes.</p>
     <p class="cta"><a class="primary" href="#install">Install</a><a href="https://github.com/pelayomendez/browser-bays">GitHub</a></p>
   </header>
 
-  <h2>Why</h2>
-  <p>Run two or three Claude Code sessions that check UI at the same time and they end up in the same browser: one locks the profile, another loses its login, a third navigates away from the page someone else was testing. browser-bays gives every session its own bay: a browser with its own persistent profile and its own colour, so you log in once per bay and always know which window belongs to which session.</p>
+  <h2>Why you want it</h2>
+  <p>Run two or three Claude Code sessions that check your app and they end up sharing one browser. One locks the profile, another gets signed out, a third navigates away from the page you were looking at. browser-bays gives each session a browser of its own, in its own colour and with its own saved logins. You sign in once, and you always know which window belongs to which agent.</p>
 
-  <h2>The band</h2>
-  <p>Above the prompt: the session's bay in its colour, its driver and mode, and what it is for. <code>[Focus]</code> brings that bay's window to the front, reopening it if you closed it.</p>
+  <h2>How it works</h2>
+  <table>
+    <tr><td class="green">Start a session</td><td>It takes the first free bay on its own. Nothing to set up.</td></tr>
+    <tr><td>Sign in once</td><td>Each bay keeps its logins from one session to the next.</td></tr>
+    <tr><td>Work in parallel</td><td>Each agent tests in its own bay and notes the app, URL and port it is using, so the next agent picks a free port instead of yours.</td></tr>
+  </table>
+
+  <h2>See your bay at a glance</h2>
+  <p>A band above the prompt shows the session's bay in its colour and what it is testing. <code>[Focus]</code> brings its window to the front, even if you closed it.</p>
 <pre><span class="red">● bay red</span> <span class="mute">· chrome · visible · Projects → http://localhost:3001 → :3001</span> [Focus] [Bays]</pre>
 
-  <h2>The bays</h2>
-  <p><code>/bays</code> or <code>[Bays]</code> lists every bay, who holds it and what each session said it is using it for, with the dev-server ports already taken.</p>
+  <h2>Know who is using what</h2>
+  <p><code>/bays</code> shows every bay: which session holds it, what it is testing and which ports are taken. Take a free bay, or free one a stuck session is sitting on, with one click.</p>
 <pre><span class="red">● red</span>    this session · chrome · visible · browser open
          app: Projects · url: http://localhost:3001 · port 3001
-<span style="color:#5B8DEF">● blue</span>   held (pid 87142) · chrome · visible
+<span style="color:#5B8DEF">● blue</span>   held (pid 87142) · chrome · visible              [Free]
          app: Scene Builder · url: http://localhost:3002 · port 3002
 <span class="green">● green</span>  free · chrome · visible                         [Take]</pre>
 
+  <h2 id="browsers">Pick your browser</h2>
+  <p>Each bay can run a different browser. Switch with <code>/bay driver &lt;name&gt;</code>.</p>
   <table>
-    <tr><td class="green">One per session</td><td>A new session takes the first free bay; <code>/bay blue</code> moves it. A bay frees itself when its session ends.</td></tr>
-    <tr><td>Persistent</td><td>Each bay keeps its own browser profile, so logins survive across sessions.</td></tr>
-    <tr><td>Described</td><td>Agents record the app, URL, port and notes with <code>bay_describe</code>, and check the ports others took with <code>bay_info</code>.</td></tr>
-    <tr><td>Light</td><td>An idle bay's browser closes after ten minutes and reopens on the next browser call.</td></tr>
-    <tr><td>Any browser</td><td>Chrome by default; ego lite agent spaces and Firefox built in; or any MCP server you add to the config.</td></tr>
+    <tr><td class="green">ego lite agent spaces</td><td>The best way to watch agents work. Every bay is an agent space in one <a href="https://lite.ego.app/">ego lite</a> window, each in its bottom bar. You see the agent's cursor and what each click is for, and the agent can hand you the page to sign in or pass 2FA, then carry on. One browser for all bays, so it is the lightest on memory.</td></tr>
+    <tr><td class="red">Chrome</td><td>The default. Each bay is its own Chrome window, with the toolbar in the bay's colour.</td></tr>
+    <tr><td>Firefox</td><td>Each bay is its own Firefox, for the checks only Firefox can do.</td></tr>
+    <tr><td>Your own</td><td>Plug in any browser MCP server.</td></tr>
   </table>
 
-  <h2 id="browsers">Browser support</h2>
-  <p>A bay's driver picks its browser. Switch with <code>/bay driver &lt;name&gt;</code>; it applies from the bay's next start.</p>
+  <h2>And it stays out of your way</h2>
   <table>
-    <tr><td class="red">Chrome</td><td>The default. Each bay is its own Chrome window and profile, with the toolbar in the bay's colour.</td></tr>
-    <tr><td class="green">ego lite agent spaces</td><td>Each bay is an agent space in <a href="https://lite.ego.app/">ego lite</a>, named after it. All bays share one ego window and sit in its bottom bar. ego shows the agent's cursor and a label on every click, and the agent can hand a space to you for a login or 2FA, then take it back. One browser for every bay, so the lightest on memory.</td></tr>
-    <tr><td>Firefox</td><td>Each bay is its own Firefox with its own profile.</td></tr>
-    <tr><td>Your own</td><td>Any browser MCP server, added under <code>drivers</code> in the config.</td></tr>
+    <tr><td>Light on memory</td><td>An idle bay's browser closes after ten minutes and reopens, still signed in, the next time an agent needs it.</td></tr>
+    <tr><td>Ready for auto mode</td><td>Let agents click and type without review in the bays you choose, one rule per bay (<code>/bay allow</code>).</td></tr>
+    <tr><td>Frees itself</td><td>When a session ends, its bay is free for the next one.</td></tr>
   </table>
 
   <h2 id="install">Install</h2>
 <pre>/plugin marketplace add pelayomendez/browser-bays
 /plugin install browser-bays@pelayomendez-browser-bays</pre>
-  <p>Requires Claude Code 2.1.330 or newer, Node.js and the bays' browser: Chrome, ego lite or Firefox. Settings, drivers and commands in the <a href="https://github.com/pelayomendez/browser-bays#readme">README</a>.</p>
+  <p>Needs Claude Code 2.1.330 or newer, Node.js, and the browser your bays use: Chrome by default, ego lite or Firefox. Commands and settings are in the <a href="https://github.com/pelayomendez/browser-bays#readme">README</a>.</p>
 
   <footer>MIT · by <a href="https://github.com/pelayomendez">Pelayo Méndez</a></footer>
 </main>
