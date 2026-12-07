@@ -4,6 +4,8 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 
 ## Unreleased
 
+- Browser support section in the README and on the site: Chrome, ego lite agent spaces, Firefox, or your own MCP server.
+- The launchers moved from `bin/` to `server/`: the strict plugin check now refuses files in `bin/`.
 - `ego-lite` driver: the bay is an ego lite agent space named after it (`/bay driver ego-lite`), so ego shows the agent's cursor, click labels and hand-off. Its tools come from a small MCP server over the `ego-browser` CLI. Every ego bay shares the one ego lite that runs ego's agent service, which is never closed when idle. A `config.json` carrying the earlier chrome-devtools form of the driver uses this one instead.
 - A driver can name a path it `requires`; a bay whose browser is not installed fails at once with a message naming it.
 - `/bays` prints the bays as text as well as opening the pane, so it answers where no pane can show (`claude -p`).

@@ -28,7 +28,7 @@ const DEFAULT_BAYS: Bay[] = [
   { id: 'bay-4', name: 'amber', color: '#FFB224', emoji: '🟠', headless: false },
 ]
 
-// Mirrors bin/prepare.mjs, which launches the driver.
+// Mirrors server/prepare.mjs, which launches the driver.
 const DEFAULT_DRIVERS: Record<string, Driver> = {
   'chrome-devtools': { label: 'Chrome (chrome-devtools-mcp)', command: 'npx', process: '--user-data-dir={profile}' },
   'ego-lite': { label: 'ego lite (agent spaces)', command: 'node', shared: true },
@@ -104,11 +104,12 @@ function driverOf(bay: Bay): string {
 }
 
 // An ego-lite driver written by an earlier version (ego under
-// chrome-devtools-mcp) gives way to the agent-space one; bin/prepare.mjs too.
+// chrome-devtools-mcp) gives way to the agent-space one; server/prepare.mjs too.
 function withoutStaleEgo(drivers: Record<string, Driver>): Record<string, Driver> {
   const ego = drivers['ego-lite']
   if (ego && !ego.shared && String(ego.args ?? '').includes('chrome-devtools-mcp')) {
-    return { ...drivers, 'ego-lite': DEFAULT_DRIVERS['ego-lite'] }
+    const fresh = DEFAULT_DRIVERS['ego-lite']
+    if (fresh) return { ...drivers, 'ego-lite': fresh }
   }
   return drivers
 }

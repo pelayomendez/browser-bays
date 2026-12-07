@@ -39,6 +39,17 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 - **Light.** An idle bay's browser closes after ten minutes without a browser call and reopens, still logged in, on the next one.
 - **Any driver.** Chrome (chrome-devtools-mcp) by default; ego lite agent spaces (Citro Labs) and Firefox (firefox-devtools-mcp) built in; or any MCP server you add.
 
+## Browser support
+
+| Browser | Driver | What a bay is |
+| --- | --- | --- |
+| **Chrome** (default) | `chrome-devtools` | Its own Chrome window and profile, the toolbar in the bay's colour. |
+| **ego lite agent spaces** | `ego-lite` | An agent space in ego lite, named after the bay. Every bay lives in one ego window, in its bottom bar; ego shows the agent's cursor with a label on each click, and the agent can hand the space to you for a login or 2FA and take it back. One browser for all bays, so the lightest on memory. |
+| **Firefox** | `firefox-devtools` | Its own Firefox with its own profile. |
+| Anything else | your own | Any browser MCP server you add under `drivers`. |
+
+Pick a bay's browser with `/bay driver <driver>`; it applies from the bay's next start. Details per driver under [Drivers](#drivers).
+
 ## Install
 
 ```
@@ -46,7 +57,7 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 /plugin install browser-bays@pelayomendez-browser-bays
 ```
 
-Requires Claude Code 2.1.330 or newer, Node.js (for `npx`) and Chrome. Focus uses `osascript` on macOS; elsewhere it falls back to the browser's own bring-to-front.
+Requires Claude Code 2.1.330 or newer, Node.js (for `npx`) and the browser of your bays: Chrome by default, or [ego lite](https://lite.ego.app/) or Firefox. Focus uses `osascript` on macOS; elsewhere it falls back to the browser's own bring-to-front.
 
 To keep your own browser MCP servers out of sessions, so agents only use their bay, list them under `holdServers` (below).
 
@@ -138,7 +149,7 @@ A bay's `driver` picks the MCP server that runs its browser. Add your own under 
 
 `ego-lite` makes the bay an **ego agent space** instead of a browser of its own. ego lite (Citro Labs) is a Chromium browser built for agents: a space shows as the agent's, with its cursor and a label for each click, and the agent can hand the space to you for a login or 2FA and take it back when you say so. Every ego bay is a space, named after the bay (`🔴 bay red`), in the one ego lite that runs ego's agent service: only one ego lite per Mac can, so the bays share that browser and its memory. The bay's space closes when its session lets the bay go.
 
-The bay's tools are its own MCP server (`bin/ego-bay-mcp.mjs`) over the `ego-browser` CLI: `navigate`, `snapshot`, `screenshot`, `click` (with the label ego shows), `fill`, `press`, `pages`, `new_page`, `select_page`, `close_page`, `hand_off`, `take_back`, `focus`, and `run_script` for the rest of the ego API (see the ego-browser skill). Allow rules work as for any bay.
+The bay's tools are its own MCP server (`server/ego-bay-mcp.mjs`) over the `ego-browser` CLI: `navigate`, `snapshot`, `screenshot`, `click` (with the label ego shows), `fill`, `press`, `pages`, `new_page`, `select_page`, `close_page`, `hand_off`, `take_back`, `focus`, and `run_script` for the rest of the ego API (see the ego-browser skill). Allow rules work as for any bay.
 
 - **Needs** ego lite at `/Applications/ego lite.app` and its `ego-browser` CLI (`~/.local/bin`). If ego lite is not running, the first call opens it.
 - **Profile.** Spaces open in ego's default profile, so logins are the ones in ego, shared by every ego bay. To keep bays apart from your own browsing, create a profile in ego and add `"--ego-profile", "<profileId>"` to the driver's `args` (ids from `profiles()` in the ego-browser skill); it applies when a space is created.

@@ -8,7 +8,7 @@
 // `process` the text that identifies the browser's main process (for Focus),
 // `requires` a path that must exist (the browser app) before it starts, and
 // `shared` when the browser is shared by every bay (ego lite agent spaces).
-// {bin} is this folder and {id} the bay's id.
+// {dir} is this folder and {id} the bay's id.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -31,7 +31,7 @@ export const DEFAULT_DRIVERS = {
   'ego-lite': {
     label: 'ego lite (agent spaces)',
     command: 'node',
-    args: ['{bin}/ego-bay-mcp.mjs', '--bay', '{id}', '--space', '{emoji} bay {name}', '--profile', '{profile}'],
+    args: ['{dir}/ego-bay-mcp.mjs', '--bay', '{id}', '--space', '{emoji} bay {name}', '--profile', '{profile}'],
     headlessArgs: [],
     theme: null,
     process: null,
@@ -96,7 +96,7 @@ mkdirSync(profile, { recursive: true })
 const fill = s =>
   String(s)
     .replaceAll('{profile}', profile)
-    .replaceAll('{bin}', dirname(fileURLToPath(import.meta.url)))
+    .replaceAll('{dir}', dirname(fileURLToPath(import.meta.url)))
     .replaceAll('{id}', bay.id)
     .replaceAll('{name}', bay.name ?? bay.id)
     .replaceAll('{emoji}', bay.emoji ?? '')

@@ -1,4 +1,4 @@
-// node --test bin/ego-bay-mcp.test.mjs
+// node --test server/ego-bay-mcp.test.mjs
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
