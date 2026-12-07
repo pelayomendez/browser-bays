@@ -534,6 +534,6 @@ test('/bay driver ego-lite is accepted without any driver in config.json', async
         } as never)
       : next(e),
   )
-  expect((await slash($, 'bay', 'driver')).text).toContain('ego-lite (ego lite (chrome-devtools-mcp))')
+  expect((await slash($, 'bay', 'driver')).text).toContain('ego-lite (ego lite (agent spaces))')
   expect((await slash($, 'bay', 'driver ego-lite')).text).not.toContain('No driver')
 })
