@@ -44,7 +44,7 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 | Browser | Driver | What a bay is |
 | --- | --- | --- |
 | **Chrome** (default) | `chrome-devtools` | Its own Chrome window and profile, the toolbar in the bay's colour. |
-| **ego lite agent spaces** | `ego-lite` | An agent space in ego lite, named after the bay. Every bay lives in one ego window, in its bottom bar; ego shows the agent's cursor with a label on each click, and the agent can hand the space to you for a login or 2FA and take it back. One browser for all bays, so the lightest on memory. |
+| **ego lite agent spaces** (recommended) | `ego-lite` | An agent space in ego lite, named after the bay. Every bay lives in one ego window, in its bottom bar; ego shows the agent's cursor with a label on each click, and the agent can hand the space to you for a login or 2FA and take it back. One browser for all bays, so the lightest on memory. |
 | **Firefox** | `firefox-devtools` | Its own Firefox with its own profile. |
 | Anything else | your own | Any browser MCP server you add under `drivers`. |
 
