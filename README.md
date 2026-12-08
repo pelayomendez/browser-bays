@@ -125,7 +125,7 @@ In auto mode a classifier reviews each tool call that no permission rule covers.
 - `autoAssign`: a new interactive session takes the first free bay.
 - `idleMinutes`: close an idle bay's browser after this many minutes (`0` keeps it open).
 - `holdServers`: other MCP servers to keep out of every session.
-- Bay ids `bay-1` … `bay-4` are fixed by the plugin; names, colours, drivers, modes and descriptions are yours.
+- Bay ids `bay-1` … `bay-8` are fixed by the plugin; names, colours, drivers, modes and descriptions are yours.
 
 ## Drivers
 

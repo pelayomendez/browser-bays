@@ -45,6 +45,30 @@
       "args": [
         "bay-4"
       ]
+    },
+    "bay-5": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
+      "args": [
+        "bay-5"
+      ]
+    },
+    "bay-6": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
+      "args": [
+        "bay-6"
+      ]
+    },
+    "bay-7": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
+      "args": [
+        "bay-7"
+      ]
+    },
+    "bay-8": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/bay-server",
+      "args": [
+        "bay-8"
+      ]
     }
   }
 }
