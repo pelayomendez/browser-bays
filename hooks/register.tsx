@@ -26,6 +26,10 @@ const DEFAULT_BAYS: Bay[] = [
   { id: 'bay-2', name: 'blue', color: '#0090FF', emoji: '🔵', headless: false },
   { id: 'bay-3', name: 'green', color: '#30A46C', emoji: '🟢', headless: false },
   { id: 'bay-4', name: 'amber', color: '#FFB224', emoji: '🟠', headless: false },
+  { id: 'bay-5', name: 'violet', color: '#8E4EC6', emoji: '🟣', headless: false },
+  { id: 'bay-6', name: 'pink', color: '#D6409F', emoji: '🩷', headless: false },
+  { id: 'bay-7', name: 'cyan', color: '#00A2C7', emoji: '🩵', headless: false },
+  { id: 'bay-8', name: 'brown', color: '#AD7F58', emoji: '🟤', headless: false },
 ]
 
 // Mirrors server/prepare.mjs, which launches the driver.
