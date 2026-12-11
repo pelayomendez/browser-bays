@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
-import { isHeld } from './register.js'
+import { isHeld, releaseCheck } from './register.js'
 
 const BAND = {
   plugin: 'browser-bays',
@@ -365,6 +365,7 @@ function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
   const signals: string[][] = []
   const dials: { server: string; origin: string; hadWant: boolean }[] = []
   const toasts: string[] = []
+  const clock = { now: 1_765_000_000_000 }
   const ok = (stdout = '', exitCode = 0) => ({ value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false } })
   on('process.run', (_, e) => {
     const argv = e.argv
@@ -372,6 +373,10 @@ function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
     if (argv[0] === 'kill' && argv[1] === '-0') return ok('', alive.has(argv[2] ?? '') ? 0 : 1)
     if (argv[0] === 'kill') {
       signals.push([...argv])
+      return ok()
+    }
+    if (argv[0] === 'rm') {
+      for (const path of argv.slice(1).filter(p => !p.startsWith('-'))) files.delete(path)
       return ok()
     }
     if (argv[0] === 'ps' && argv.includes('-p')) {
@@ -403,6 +408,7 @@ function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
     return { value: { isConnected: true, server: `plugin:browser-bays:${id}` } } as never
   })
   on('settings.read', () => ({ value: { permissions: { allow: [] } } }) as never)
+  on('clock.now', () => ({ value: clock.now }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', (_, e) => {
     toasts.push(String((e as { text?: string }).text ?? ''))
@@ -410,7 +416,7 @@ function deadRed(on: TestOn, opts: { connect?: 'ok' | 'fail' } = {}) {
   })
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.invalidate', () => ({ value: undefined }) as never)
-  return { files, alive, signals, dials, toasts, run }
+  return { files, alive, signals, dials, toasts, run, clock }
 }
 
 // Red is this session's: `assigned` starts as RED and follows the plugin's writes.
@@ -548,7 +554,8 @@ test('a session whose bay was taken while its server was down moves to the first
 
 test('a session whose bay was taken while every other bay is held says it has no bay', async ($, on) => {
   const w = redTaken(on)
-  for (const [i, pid] of [[2, '702'], [3, '703'], [4, '704']] as const) {
+  for (const i of [2, 3, 4, 5, 6, 7, 8]) {
+    const pid = String(700 + i)
     w.files.set(`${w.run}/bay-${i}.pid`, pid)
     w.alive.set(pid, `npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-${i}`)
   }
@@ -578,4 +585,113 @@ test('/bay driver ego-lite is accepted without any driver in config.json', async
   )
   expect((await slash($, 'bay', 'driver')).text).toContain('ego-lite (ego lite (agent spaces))')
   expect((await slash($, 'bay', 'driver ego-lite')).text).not.toContain('No driver')
+})
+
+// This session starts with no bay; `assigned` follows the plugin's writes.
+const holdNone = (on: TestOn) => {
+  let stored: unknown = { shape: 'assigned-1', value: null }
+  let version = 1
+  on('state.get', (_, e, next) => (e.key === 'assigned' ? ({ value: { value: stored, version } } as never) : next(e)))
+  on('state.set', (_, e, next) => {
+    if (e.key !== 'assigned') return next(e)
+    stored = (e as { value: unknown }).value
+    version += 1
+    return { value: { isSet: true, version } } as never
+  })
+}
+
+test('bay_claim takes the first free bay for a session that has none, and records its use', async ($, on) => {
+  const w = deadRed(on)
+  holdNone(on)
+  const text = JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_claim' } as never))
+  expect(text).toContain('Took bay red')
+  expect(text).toContain('mcp__plugin_browser-bays_bay-1__*')
+  expect(w.dials.map(d => d.server)).toEqual(['bay-1'])
+  expect(w.files.get(`${w.run}/bay-1.used`)).toBe(String(w.clock.now))
+  // A second call keeps the bay it has.
+  expect(JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_claim' } as never))).toContain('already has bay red')
+  expect(w.dials.length).toBe(1)
+})
+
+test('bay_claim takes a named bay, and names the bays when the name is unknown', async ($, on) => {
+  const w = deadRed(on)
+  holdNone(on)
+  expect(JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_claim', name: 'nope' } as never))).toContain('No bay \\"nope\\"')
+  expect(JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_claim', name: 'green' } as never))).toContain('Took bay green')
+  expect(w.dials.map(d => d.server)).toEqual(['bay-3'])
+})
+
+test('bay_info says how long ago each holder last used its browser', async ($, on) => {
+  const w = deadRed(on)
+  holdNone(on)
+  w.files.set(`${w.run}/bay-2.pid`, '702')
+  w.alive.set('702', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-2')
+  w.files.set(`${w.run}/bay-2.used`, String(w.clock.now - 3 * 3_600_000))
+  w.files.set(`${w.run}/bay-4.pid`, '704')
+  w.alive.set('704', 'npm exec chrome-devtools-mcp@latest --userDataDir /home/t/.browser-bays/profiles/bay-4')
+  const info = JSON.stringify(await $.tool.run({ tool: 'mcp__browser-bays__bay_info' } as never))
+  expect(info).toContain('blue: another session · last browser call 3 h ago')
+  expect(info).toContain('amber: another session · no browser call recorded')
+  expect(info).toContain('Call bay_claim')
+})
+
+// The timer that gives an idle bay back runs on its own; checked directly on a
+// $ that holds red, last used at `used`, with red's server alive as pid 500.
+function idle$(now: number, used: string) {
+  const state = new Map<string, unknown>([['assigned', { shape: 'assigned-1', value: RED }]])
+  const files = new Map<string, string>([
+    ['/home/t/.browser-bays/run/bay-1.pid', '500'],
+    ['/home/t/.browser-bays/run/bay-1.used', used],
+  ])
+  const signals: string[][] = []
+  const toasts: string[] = []
+  let version = 1
+  const out = (stdout = '', exitCode = 0) => ({ stdout, stderr: '', exitCode })
+  const $ = {
+    state: {
+      get: async (e: { key: string }) => ({ value: state.get(e.key), version }),
+      set: async (e: { key: string; value?: unknown }, value?: unknown) => {
+        state.set(e.key, 'value' in e ? e.value : value)
+        version += 1
+        return { isSet: true, version }
+      },
+    },
+    clock: { now: async () => now },
+    ui: { toast: (t: string) => toasts.push(t), invalidate: () => undefined, status: () => undefined },
+    process: {
+      run: async (argv: string[]) => {
+        if (argv[0] === 'printenv') return out(argv[1] === 'HOME' ? '/home/t\n' : '')
+        if (argv[0] === 'kill' && argv[1] === '-0') return out('', files.has('/home/t/.browser-bays/run/bay-1.pid') ? 0 : 1)
+        if (argv[0] === 'kill') signals.push(argv)
+        if (argv[0] === 'rm') for (const f of argv.slice(2)) files.delete(f)
+        return out()
+      },
+    },
+    fs: {
+      read: async (path: string) => {
+        const t = files.get(path)
+        if (t === undefined) throw new Error(`ENOENT ${path}`)
+        return t
+      },
+      write: async (path: string, text: string) => {
+        files.set(path, text)
+      },
+    },
+  }
+  return { $: $ as never, files, signals, toasts, state }
+}
+
+test('a bay idle past releaseMinutes is given back and cleared for other sessions', async () => {
+  // The module's last use is this test's start: the session has not called its browser since.
+  const busy = idle$(0, '0')
+  expect(await releaseCheck(busy.$)).toBe(false)
+  const g = idle$(31 * 60_000, '0')
+  expect(await releaseCheck(g.$)).toBe(true)
+  expect(g.signals).toEqual([['kill', '500']])
+  expect(g.files.has('/home/t/.browser-bays/run/bay-1.pid')).toBe(false)
+  expect(g.files.has('/home/t/.browser-bays/run/bay-1.used')).toBe(false)
+  expect(g.files.get('/home/t/.browser-bays/run/bay-1.brief.json')).toBe('{}')
+  const left = g.state.get('assigned') as { value?: unknown } | null
+  expect(left === null || left.value === null).toBe(true)
+  expect(g.toasts.join('\n')).toContain('gave bay red back after 30 idle minutes')
 })

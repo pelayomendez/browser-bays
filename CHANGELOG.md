@@ -4,6 +4,9 @@ Releases are tagged `browser-bays--v<version>` (`claude plugin tag --push`).
 
 ## Unreleased
 
+- Bays are taken on demand: a new session holds none until an agent calls the new `bay_claim` tool (`claimOn: "start"` in `config.json` restores taking one at session start). The model is told it has no bay and how to get one.
+- A session gives its bay back after `releaseMinutes` (30 by default) without a browser call, so sessions left open no longer hold every bay.
+- `/bays`, the pane and `bay_info` show when each holder last called its browser (`run/<bay>.used`).
 - Eight bays instead of four: violet, pink, cyan and brown join red, blue, green and amber. Only the bays your `config.json` lists are handed out, so an existing config keeps its four until you add the new ones.
 - Browser support section in the README and on the site: Chrome, ego lite agent spaces, Firefox, or your own MCP server.
 - The launchers moved from `bin/` to `server/`: the strict plugin check now refuses files in `bin/`.

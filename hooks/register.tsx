@@ -46,6 +46,10 @@ type Config = {
   drivers: Record<string, Driver>
   /** Minutes without a browser call before the bay's browser is closed; 0 keeps it open. */
   idleMinutes: number
+  /** start: a new interactive session takes a bay at once; demand: only when an agent calls bay_claim. */
+  claimOn: 'start' | 'demand'
+  /** Minutes without a browser call before the session gives its bay back; 0 keeps it. */
+  releaseMinutes: number
 }
 
 let homeDir: string | null = null
@@ -53,9 +57,73 @@ let homeDir: string | null = null
 // When this session last used its bay's browser (a reload starts it afresh).
 let lastUse = 0
 
+// When this session last wrote run/<bay>.used, so a busy turn writes it at most twice a minute.
+let usedWritten = 0
+
+// Records a browser call: this session's clock, and run/<bay>.used, which every
+// session's /bays and bay_info read to show how long a holder has been idle.
+async function touch($: Dollar, force = false) {
+  lastUse = await $.clock.now()
+  if (!force && lastUse - usedWritten < 30_000) return
+  const mine = await read($, assigned)
+  if (!mine) return
+  usedWritten = lastUse
+  const run = `${await home($)}/run`
+  await $.process.run(['mkdir', '-p', run])
+  await $.fs.write(`${run}/${mine.id}.used`, String(lastUse))
+}
+
+async function usedAt($: Dollar, bay: Bay): Promise<number | undefined> {
+  try {
+    const raw = await $.fs.read(`${await home($)}/run/${bay.id}.used`)
+    const n = Number((typeof raw === 'string' ? raw : '').trim())
+    return Number.isFinite(n) && n > 0 ? n : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function ago(ms: number): string {
+  const m = Math.floor(ms / 60_000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m} min ago`
+  const h = Math.floor(m / 60)
+  return h < 48 ? `${h} h ago` : `${Math.floor(h / 24)} days ago`
+}
+
+// Gives the bay back after releaseMinutes without a browser call, so a session
+// left open holds no bay. bay_claim takes one again; the session's description
+// (bay_describe) is kept and goes with it.
+export async function releaseCheck($: Dollar): Promise<boolean> {
+  const mine = await read($, assigned)
+  if (!mine) return false
+  const { releaseMinutes } = await config($)
+  if (!releaseMinutes || releaseMinutes <= 0) return false
+  if ((await $.clock.now()) - lastUse < releaseMinutes * 60_000) return false
+  await giveBack($, mine)
+  const why = `gave bay ${mine.name} back after ${releaseMinutes} idle minutes`
+  await update($, note, () => why)
+  $.ui.toast(`browser-bays: ${why}; an agent takes one again with bay_claim.`)
+  await showStatus($)
+  return true
+}
+
+// Gives this session's bay back: its server stops, its tools are hidden, and
+// its claim, description and last use are cleared so another session finds it free.
+async function giveBack($: Dollar, mine: Assigned) {
+  await release($, mine)
+  const run = `${await home($)}/run`
+  await $.process.run(['rm', '-f', `${run}/${mine.id}.pid`, `${run}/${mine.id}.used`])
+  await $.fs.write(`${run}/${mine.id}.brief.json`, '{}')
+  await update($, assigned, () => null)
+  await update($, briefSent, () => null)
+  await setDown($, null)
+}
+
 // Closes the bay's browser after idleMinutes without a browser call, so an idle
 // bay holds no memory. The driver relaunches it, login kept, on the next call.
 async function idleCheck($: Dollar) {
+  if (await releaseCheck($)) return
   const mine = await read($, assigned)
   if (!mine) return
   const { idleMinutes } = await config($)
@@ -85,9 +153,11 @@ async function config($: Dollar): Promise<Config> {
       autoAssign: parsed.autoAssign !== false,
       drivers: withoutStaleEgo({ ...DEFAULT_DRIVERS, ...(parsed.drivers ?? {}) }),
       idleMinutes: typeof parsed.idleMinutes === 'number' ? parsed.idleMinutes : 10,
+      claimOn: parsed.claimOn === 'start' ? 'start' : 'demand',
+      releaseMinutes: typeof parsed.releaseMinutes === 'number' ? parsed.releaseMinutes : 30,
     }
   } catch {
-    return { bays: DEFAULT_BAYS, holdServers: [], autoAssign: true, drivers: DEFAULT_DRIVERS, idleMinutes: 10 }
+    return { bays: DEFAULT_BAYS, holdServers: [], autoAssign: true, drivers: DEFAULT_DRIVERS, idleMinutes: 10, claimOn: 'demand', releaseMinutes: 30 }
   }
 }
 
@@ -159,6 +229,7 @@ async function refreshRows($: Dollar) {
       isDown,
       brief: state === 'taken' ? await sharedBrief($, bay) : undefined,
       holderPid: pid,
+      usedAt: state === 'free' ? undefined : await usedAt($, bay),
       isChromeRunning: Boolean(await chromePid($, bay)),
       ruleState: bayRuleState(settings, bay),
     })
@@ -193,6 +264,8 @@ async function take($: Dollar, bay: Bay): Promise<string | null> {
   await update($, briefSent, () => null)
   if (old && old.id !== bay.id) await release($, old)
   await writeSharedBrief($)
+  await update($, note, () => null)
+  await touch($, true)
   return null
 }
 
@@ -555,7 +628,7 @@ async function assignFirstFree($: Dollar) {
 }
 
 async function focus($: Dollar): Promise<string> {
-  lastUse = await $.clock.now()
+  await touch($)
   const mine = await read($, assigned)
   if (!mine) return 'This session has no bay.'
   const health = await ensureUp($, mine)
@@ -612,6 +685,33 @@ async function bringForward($: Dollar, mine: Assigned): Promise<string> {
 }
 
 
+// bay_claim: this session's bay, taking the named one or the first free one
+// when it has none.
+async function claim($: Dollar, name?: string): Promise<string> {
+  const mine = await read($, assigned)
+  const { bays } = await config($)
+  const wanted = name?.trim() ? bays.find(b => b.name.toLowerCase() === name.trim().toLowerCase() || b.id === name.trim()) : undefined
+  if (name?.trim() && !wanted) return `No bay "${name}". Bays: ${bays.map(b => b.name).join(', ')}.`
+  if (mine && (!wanted || wanted.id === mine.id)) {
+    await touch($, true)
+    return `This session already has bay ${mine.name}: use its tools (${toolPrefix(mine.server)}*).\n${await infoText($)}`
+  }
+  let why: string | null
+  try {
+    why = wanted ? await take($, wanted) : await assignFirstFree($)
+  } catch (err) {
+    why = failed('taking a bay', err).slice(`${PLUGIN}: `.length)
+  }
+  $.ui.invalidate('tool.list')
+  await showStatus($)
+  if (why) {
+    await update($, note, () => why)
+    return `No bay taken: ${why}.\n${await infoText($)}`
+  }
+  const now = await read($, assigned)
+  return `Took bay ${now?.name}. Use its tools (${now ? toolPrefix(now.server) : ''}*); they may take a moment to appear.\n${await infoText($)}`
+}
+
 async function infoText($: Dollar): Promise<string> {
   const mine = await read($, assigned)
   const health = mine ? await ensureUp($, mine) : undefined
@@ -622,13 +722,15 @@ async function infoText($: Dollar): Promise<string> {
     ...(health?.text ? [health.text] : []),
     bay
       ? `This session: bay ${bay.name}${health?.isUp === false ? ' (server down)' : ''} (${driverOf(bay)}, ${bay.headless ? 'headless' : 'visible'}) · app: ${bay.app ?? '—'} · url: ${bay.url ?? '—'} · port: ${bay.port ?? '—'} · notes: ${bay.notes ?? '—'}`
-      : 'This session has no bay.',
+      : 'This session has no bay. Call bay_claim to take the first free one.',
     'All bays:',
   ]
+  const now = list.some(r => r.usedAt) ? await $.clock.now() : 0
   for (const r of list) {
     const b = r.state === 'mine' && bay ? bay : r.state === 'taken' ? r.brief ?? {} : r
     const who = r.state === 'mine' ? (r.isDown ? 'this session, server down' : 'this session') : r.state === 'taken' ? 'another session' : 'free'
-    out.push(`- ${r.name}: ${who}${summary(b) ? ` · ${summary(b)}` : ''}`)
+    const used = r.state === 'free' ? '' : r.usedAt ? ` · last browser call ${ago(now - r.usedAt)}` : ' · no browser call recorded'
+    out.push(`- ${r.name}: ${who}${used}${summary(b) ? ` · ${summary(b)}` : ''}`)
   }
   const ports = list
     .filter(r => r.state === 'taken')
@@ -825,6 +927,16 @@ export const register: Register = on => {
       isDeferred: false,
     })
     await $.tool.register({
+      name: 'bay_claim',
+      description:
+        "Take a controlled browser bay for this session when it needs a browser and has none (bay_info says), or a named one. Returns the bay and the prefix of its browser tools. A bay unused for a while is given back on its own; call this again to get one.",
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'A bay name from bay_info, e.g. "red"; omit for the first free one' } },
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
       name: 'bay_describe',
       description:
         "Record what this session uses its browser bay for, so the person and other sessions see it: the app under test, the URL the browser should use, the dev-server port this session took, and free notes. Only the fields given change; an empty string clears one.",
@@ -846,8 +958,9 @@ export const register: Register = on => {
       void healthTick($).catch(() => undefined)
     })
     if (!(await read($, assigned))) {
-      const { autoAssign } = await config($)
-      if (autoAssign && e.isInteractive) {
+      const { autoAssign, claimOn } = await config($)
+      if (claimOn === 'demand') await update($, note, () => 'taken when an agent needs a browser')
+      else if (autoAssign && e.isInteractive) {
         let why: string | null
         try {
           why = await assignFirstFree($)
@@ -867,8 +980,9 @@ export const register: Register = on => {
   // first prompt and again whenever that changes.
   on('prompt.submit', async ($, e, next) => {
     const bay = await effective($)
-    if (!bay) return next(e)
-    const text = describe(bay)
+    const text = bay
+      ? describe(bay)
+      : 'Browser bay: this session has no controlled browser yet. When a task needs one (UI check, smoke test, screenshot), call the browser-bays bay_claim tool first; it says which tools to use.'
     if (text === (await read($, briefSent))) return next(e)
     await update($, briefSent, () => text)
     return next({ ...e, context: [...(e.context ?? []), text] })
@@ -877,9 +991,9 @@ export const register: Register = on => {
   // A failed call on this session's bay checks its server and restarts it if
   // it stopped, telling the model and the person.
   on('tool.call', { tool: /^mcp__plugin_browser-bays_/ }, async ($, e, next) => {
-    lastUse = await $.clock.now()
+    await touch($)
     const ran = await next(e)
-    lastUse = await $.clock.now()
+    await touch($)
     if (!('isError' in ran) || !ran.isError) return ran
     try {
       const mine = await read($, assigned)
@@ -901,9 +1015,17 @@ export const register: Register = on => {
     return { result: text, text }
   })
 
+  on('tool.run', { tool: 'mcp__browser-bays__bay_claim' }, async ($, e) => {
+    const text = await claim($, (e as unknown as { name?: string }).name)
+    return { result: text, text }
+  }).catch(($, e, next) => {
+    const text = failed('bay_claim', next.error)
+    return { result: text, text }
+  })
+
   on('tool.run', { tool: 'mcp__browser-bays__bay_describe' }, async ($, e) => {
     const input = e as unknown as Brief
-    if (!(await read($, assigned))) return { deny: 'This session has no bay. Ask the person to take one with /bay <name>.' }
+    if (!(await read($, assigned))) return { deny: 'This session has no bay. Take one with bay_claim first.' }
     await setBrief($, { app: input.app, url: input.url, port: input.port, notes: input.notes })
     await showStatus($)
     const text = await infoText($)
@@ -956,6 +1078,7 @@ export const register: Register = on => {
     const list = await read($, rows)
     const b = await read($, brief)
     const asking = await read($, freeing)
+    const now = list.some(r => r.usedAt) ? await $.clock.now() : 0
     return (
       <Box flexDirection="column">
         {list.length === 0 && <Text dimColor>No bays configured.</Text>}
@@ -973,7 +1096,8 @@ export const register: Register = on => {
                   {driverOf(row)}
                   {' · '}
                   {row.headless ? 'headless' : 'visible'}
-                  {row.isChromeRunning ? ' · browser open' : ''}{' '}
+                  {row.isChromeRunning ? ' · browser open' : ''}
+                  {row.state !== 'free' ? (row.usedAt ? ` · used ${ago(now - row.usedAt)}` : ' · never used') : ''}{' '}
                 </Text>
                 {row.state === 'mine' && row.isDown && (
                   <Button key={`restart-${row.id}`} label="Restart" onPress={safely($, 'Restart', () => restartPressed($))} />

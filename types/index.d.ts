@@ -42,6 +42,8 @@ export type RuleState = 'allowed' | 'none' | 'held' | 'unreadable'
 export type BayRow = Bay & {
   state: 'mine' | 'taken' | 'free'
   holderPid?: string
+  /** When the holding session last called its browser (run/<bay>.used), epoch ms. */
+  usedAt?: number
   isChromeRunning: boolean
   /** This session's own bay whose server has stopped. */
   isDown?: boolean

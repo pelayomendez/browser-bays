@@ -25,14 +25,16 @@ browser-bays gives every session its own **bay**: a browser with its own persist
 **`/bays`** (or `[Bays]`) lists every bay, who holds it and what each session said it is using it for:
 
 ```
-● red    this session · chrome-devtools · visible · browser open
+● red    this session · chrome-devtools · visible · browser open · used 2 min ago
          app: Projects · url: http://localhost:3001 · port 3001
-● blue   held (pid 87142) · chrome-devtools · visible              [Free]
+● blue   held (pid 87142) · chrome-devtools · visible · used 3 h ago   [Free]
          app: Scene Builder · url: http://localhost:3002 · port 3002
 ● green  free · chrome-devtools · visible                          [Take]
 ```
 
-- **One bay per session.** A new session takes the first free bay; `/bay blue` moves it and gives the old one back. A bay is held while its session's browser server runs, so it frees itself when the session ends.
+- **Taken when needed.** A new session holds no bay. When an agent needs a browser it calls the `bay_claim` tool and gets the first free bay (or a named one); `/bay blue` takes or moves to a bay by hand. One bay per session at most.
+- **Given back when idle.** A session that has not called its browser for 30 minutes gives its bay back, so a terminal left open overnight holds nothing. Its description goes with it; `bay_claim` takes a bay again. A bay is also freed when its session ends.
+- **Shows who is really using it.** `/bays` and `bay_info` say when each holder last called its browser ("used 3 h ago", "never used").
 - **Persistent.** Each bay keeps its own browser profile under `~/.browser-bays/profiles/`, so logins survive across sessions.
 - **Coloured.** Chrome bays get a toolbar in the bay's colour, and the window title carries its name.
 - **Described.** Agents record the app, URL, dev-server port and notes with the `bay_describe` tool and check the ports other sessions took with `bay_info`. The bay's description reaches the model with your next message whenever it changes.
@@ -78,7 +80,7 @@ To keep your own browser MCP servers out of sessions, so agents only use their b
 
 ## Freeing a bay
 
-A bay frees itself when its session ends. A session that hangs, or sits idle on a bay you need, keeps it held. **Free** on a held bay in `/bays` (or `/bay free <name>`) first shows who holds it: the PID of its browser server and the app and notes its session recorded. Confirm (**Free it**, or `/bay free <name> --yes`) and the plugin:
+A bay frees itself when its session ends, and when its session goes `releaseMinutes` without a browser call. A session that hangs, or holds a bay you need right now, keeps it until then. **Free** on a held bay in `/bays` (or `/bay free <name>`) first shows who holds it: the PID of its browser server and the app and notes its session recorded. Confirm (**Free it**, or `/bay free <name> --yes`) and the plugin:
 
 - stops the bay's browser server with SIGTERM, by the PID in `~/.browser-bays/run/<bay>.pid`, and only when that PID's command line still names the bay's profile; a PID that now belongs to something else is left alone;
 - removes `run/<bay>.pid` and resets `run/<bay>.brief.json` to `{}`.
@@ -112,7 +114,8 @@ In auto mode a classifier reviews each tool call that no permission rule covers.
 
 ```json
 {
-  "autoAssign": true,
+  "claimOn": "demand",
+  "releaseMinutes": 30,
   "idleMinutes": 10,
   "holdServers": ["chrome-devtools"],
   "bays": [
@@ -122,8 +125,10 @@ In auto mode a classifier reviews each tool call that no permission rule covers.
 }
 ```
 
-- `autoAssign`: a new interactive session takes the first free bay.
-- `idleMinutes`: close an idle bay's browser after this many minutes (`0` keeps it open).
+- `claimOn`: `demand` (default): a session takes a bay when an agent calls `bay_claim`. `start`: every new interactive session takes the first free bay at once, as before.
+- `autoAssign`: with `claimOn: "start"`, `false` stops that; bays are then taken with `/bay <name>` or `bay_claim`.
+- `releaseMinutes`: give the bay back after this many minutes without a browser call (`0` keeps it for the whole session).
+- `idleMinutes`: close an idle bay's browser after this many minutes, keeping the bay (`0` keeps it open).
 - `holdServers`: other MCP servers to keep out of every session.
 - Bay ids `bay-1` … `bay-8` are fixed by the plugin; names, colours, drivers, modes and descriptions are yours.
 
